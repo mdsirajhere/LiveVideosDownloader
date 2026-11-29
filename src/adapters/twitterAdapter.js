@@ -34,6 +34,10 @@ class TwitterAdapter extends BaseAdapter {
       proc.stdout.on('data', (d) => { stdout += d.toString(); });
       proc.stderr.on('data', (d) => { stderr += d.toString(); });
 
+      proc.on('error', (err) => {
+        resolveProc({ code: 1, stdout: '', stderr: err.message });
+      });
+
       proc.on('close', (code) => {
         resolveProc({ code, stdout, stderr });
       });

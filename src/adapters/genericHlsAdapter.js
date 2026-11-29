@@ -38,6 +38,29 @@ class GenericHlsAdapter extends BaseAdapter {
       proc.stdout.on('data', (d) => { stdout += d.toString(); });
       proc.stderr.on('data', (d) => { stderr += d.toString(); });
 
+      proc.on('error', (err) => {
+        resolve({
+          platform: 'Standard HLS / Web Stream',
+          url,
+          title: 'Direct HLS Stream',
+          creator: 'Web Broadcaster',
+          thumbnail: '',
+          status: 'live',
+          isLive: true,
+          hasReplay: false,
+          formats: [{
+            formatId: 'best',
+            resolution: 'Source',
+            ext: 'mp4',
+            hasAudio: true,
+            hasVideo: true,
+            audioStatus: 'included',
+            label: 'Original Stream Feed'
+          }],
+          recordingNotice: 'Direct stream feed.'
+        });
+      });
+
       proc.on('close', (code) => {
         if (code !== 0 || !stdout.trim()) {
           return resolve({

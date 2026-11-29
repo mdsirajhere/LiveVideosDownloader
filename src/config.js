@@ -2,6 +2,11 @@ const path = require('path');
 const fs = require('fs');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
+// Guarantee /opt/homebrew/bin and /usr/local/bin are always in PATH for yt-dlp & ffmpeg
+if (!process.env.PATH || !process.env.PATH.includes('/opt/homebrew/bin')) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`;
+}
+
 const config = {
   port: parseInt(process.env.PORT || '3000', 10),
   host: process.env.HOST || '0.0.0.0',

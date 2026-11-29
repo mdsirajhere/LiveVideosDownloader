@@ -92,6 +92,9 @@ class StreamService {
           PATH: `${ffmpegDir}:${process.env.PATH || ''}`
         }
       });
+      childProcess.on('error', (err) => {
+        onError(err);
+      });
     } catch (err) {
       return onError(err);
     }
@@ -275,6 +278,9 @@ class StreamService {
           }
         });
         childYtdlp = child;
+        child.on('error', (err) => {
+          reject(new Error(`Failed to spawn yt-dlp: ${err.message}`));
+        });
         let outBuf = '';
         let errBuf = '';
 
@@ -489,6 +495,9 @@ class StreamService {
 
       const proc = spawn(config.ffmpegPath, args);
       let errStr = '';
+      proc.on('error', (err) => {
+        reject(new Error(`Failed to spawn FFmpeg: ${err.message}`));
+      });
       proc.stderr.on('data', (d) => { errStr += d.toString(); });
       proc.on('close', (code) => {
         if (code === 0 && fs.existsSync(outputPath)) {
@@ -518,6 +527,7 @@ class StreamService {
       const proc = spawn(ffprobePath, probeArgs);
       let out = '';
       let err = '';
+      proc.on('error', (e) => reject(new Error(`Failed to spawn ffprobe: ${e.message}`)));
       proc.stdout.on('data', (d) => { out += d.toString(); });
       proc.stderr.on('data', (d) => { err += d.toString(); });
       proc.on('close', (code) => {
@@ -554,6 +564,7 @@ class StreamService {
     const volumeInfo = await new Promise((resolve, reject) => {
       const proc = spawn(config.ffmpegPath, ffmpegArgs);
       let errStr = '';
+      proc.on('error', (e) => reject(new Error(`Failed to spawn FFmpeg: ${e.message}`)));
       proc.stderr.on('data', (d) => { errStr += d.toString(); });
       proc.on('close', (code) => {
         if (code === 0) {
