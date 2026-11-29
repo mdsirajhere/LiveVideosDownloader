@@ -293,15 +293,21 @@ class StreamService {
             if (urls.length > 0) return resolve(urls);
           }
           if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            // Fallback to alternative client if standard met an issue
-            return runProc('youtube:player_client=web,android');
+            // Fallback to Android client if standard met an issue (bypasses datacenter bot challenge)
+            return runProc('youtube:player_client=android');
+          }
+          if (customExtractorArgs === 'youtube:player_client=android') {
+            return runProc('youtube:player_client=ios');
           }
           reject(new Error(`Failed to resolve stream URLs (${code}): ${errBuf.trim()}`));
         });
 
         child.on('error', err => {
           if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            return runProc('youtube:player_client=web,android');
+            return runProc('youtube:player_client=android');
+          }
+          if (customExtractorArgs === 'youtube:player_client=android') {
+            return runProc('youtube:player_client=ios');
           }
           reject(err);
         });
