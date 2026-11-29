@@ -1,0 +1,8 @@
+# Cloudflare Pages / Workers Configuration
+name = "livevideodownloader"
+compatibility_date = "2024-11-01"
+pages_build_output_dir = "public"
+
+[vars]
+# Optional: Set this to your video processing backend (e.g. Render, Railway, or VPS)
+# BACKEND_URL = "https://your-backend.onrender.com"

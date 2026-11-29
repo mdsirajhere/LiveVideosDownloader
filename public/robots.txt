@@ -1,0 +1,37 @@
+# Robots.txt for Live Video Downloader (https://livevideodownloader.com)
+
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+User-agent: Yandex
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+User-agent: Applebot
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+User-agent: DuckDuckBot
+Allow: /
+Disallow: /api/
+Disallow: /status/
+
+# Host Directive (Supported by Yandex)
+Host: https://livevideodownloader.com
+
+# XML Sitemap
+Sitemap: https://livevideodownloader.com/sitemap.xml

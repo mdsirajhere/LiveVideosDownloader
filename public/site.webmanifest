@@ -1,0 +1,22 @@
+{
+  "name": "Live Video Downloader",
+  "short_name": "VideoDownloader",
+  "description": "Download 4K videos and audio with original synchronized sound from YouTube, Instagram, TikTok, Facebook, Twitter/X and Twitch.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FBFBF9",
+  "theme_color": "#0F766E",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

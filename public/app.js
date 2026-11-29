@@ -1,0 +1,753 @@
+// StreamVault — Clean, Accessible YouTube & Stream Downloader
+document.addEventListener('DOMContentLoaded', () => {
+  // Elements: Form & Inputs
+  const urlForm = document.getElementById('urlForm');
+  const streamUrlInput = document.getElementById('streamUrl');
+  const pasteBtn = document.getElementById('pasteBtn');
+  const inspectBtn = document.getElementById('inspectBtn');
+  const inspectBtnText = document.getElementById('inspectBtnText');
+  const inspectSpinner = document.getElementById('inspectSpinner');
+  const statusMessage = document.getElementById('statusMessage');
+  const exampleLinks = document.querySelectorAll('.example-link');
+
+  // Elements: Result Card
+  const resultCard = document.getElementById('resultCard');
+  const thumbCol = document.getElementById('thumbCol');
+  const resultThumb = document.getElementById('resultThumb');
+  const resultDurationPill = document.getElementById('resultDurationPill');
+  const resultPlatformPill = document.getElementById('resultPlatformPill');
+  const resultStatePill = document.getElementById('resultStatePill');
+  const resultTitle = document.getElementById('resultTitle');
+  const resultCreator = document.getElementById('resultCreator');
+
+  // Elements: Multi-Video Carousel Section
+  const carouselClipSection = document.getElementById('carouselClipSection');
+  const clipCountLabel = document.getElementById('clipCountLabel');
+  const clipPicker = document.getElementById('clipPicker');
+
+  // Elements: Format Selection
+  const tabVideo = document.getElementById('tabVideo');
+  const tabAudio = document.getElementById('tabAudio');
+  const formatSelect = document.getElementById('formatSelect');
+  const audioStatusBadge = document.getElementById('audioStatusBadge');
+  const audioStatusHeadline = document.getElementById('audioStatusHeadline');
+  const audioStatusDescription = document.getElementById('audioStatusDescription');
+
+  // Elements: Optional Trim Expander
+  const trimStart = document.getElementById('trimStart');
+  const trimEnd = document.getElementById('trimEnd');
+  const trimSizeCalc = document.getElementById('trimSizeCalc');
+  const presetBtns = document.querySelectorAll('.preset-btn');
+
+  // Elements: Action Buttons & Feedback
+  const downloadBtn = document.getElementById('downloadBtn');
+  const downloadBtnText = document.getElementById('downloadBtnText');
+  const copyLinkBtn = document.getElementById('copyLinkBtn');
+  const copyLinkBtnText = document.getElementById('copyLinkBtnText');
+  const downloadFeedback = document.getElementById('downloadFeedback');
+  const feedbackTitle = document.getElementById('feedbackTitle');
+  const feedbackBody = document.getElementById('feedbackBody');
+
+  // Elements: Live Stream Card
+  const liveCard = document.getElementById('liveCard');
+  const liveElapsed = document.getElementById('liveElapsed');
+  const liveSize = document.getElementById('liveSize');
+  const stopRecordingBtn = document.getElementById('stopRecordingBtn');
+  const liveCompletedSection = document.getElementById('liveCompletedSection');
+  const liveCompletedDetails = document.getElementById('liveCompletedDetails');
+  const liveDownloadFinalBtn = document.getElementById('liveDownloadFinalBtn');
+
+  // State
+  let currentMetadata = null;
+  let currentMode = 'video'; // 'video' | 'audio'
+  let selectedClipIndex = 0;
+  let activeJobId = null;
+  let pollInterval = null;
+
+  // =========================================================================
+  // Clipboard Paste Helper
+  // =========================================================================
+  pasteBtn.addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        streamUrlInput.value = text.trim();
+        streamUrlInput.setAttribute('aria-invalid', 'false');
+        hideStatus();
+        inspectStream(text.trim());
+      }
+    } catch {
+      streamUrlInput.focus();
+    }
+  });
+
+  // Example links
+  exampleLinks.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const url = btn.getAttribute('data-url');
+      if (url) {
+        streamUrlInput.value = url;
+        streamUrlInput.setAttribute('aria-invalid', 'false');
+        hideStatus();
+        inspectStream(url);
+      }
+    });
+  });
+
+  // =========================================================================
+  // Form Submission ("Get video")
+  // =========================================================================
+  urlForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = streamUrlInput.value.trim();
+
+    // 1. Empty input validation
+    if (!url) {
+      streamUrlInput.setAttribute('aria-invalid', 'true');
+      showStatus('Please enter or paste a video link.', 'error');
+      streamUrlInput.focus();
+      return;
+    }
+
+    // 2. Clear invalid attribute and proceed
+    streamUrlInput.setAttribute('aria-invalid', 'false');
+    inspectStream(url);
+  });
+
+  async function inspectStream(url) {
+    hideStatus();
+    resultCard.classList.add('hidden');
+    liveCard.classList.add('hidden');
+    downloadFeedback.classList.add('hidden');
+
+    // Set Loading State on Action Button
+    inspectBtn.disabled = true;
+    inspectSpinner.classList.remove('hidden');
+    inspectBtnText.textContent = 'Getting...';
+    showStatus('<span class="spinner" aria-hidden="true"></span> Fetching video details from YouTube...', 'loading');
+
+    try {
+      const res = await fetch('/api/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url })
+      });
+
+      const data = await res.json();
+      resetInspectButton();
+
+      if (!res.ok || data.status === 'error') {
+        // PRESERVE pasted URL in streamUrlInput so user can correct or retry
+        showStatus(data.error || 'Could not fetch details for this link. Please check that the URL is public and try again.', 'error');
+        return;
+      }
+
+      if (data.status === 'unsupported') {
+        let msg = data.error || data.reason || 'This platform requires the official app and does not permit third-party downloading.';
+        if (data.officialAppUrl) {
+          msg += ` <a href="${data.officialAppUrl}" target="_blank" rel="noopener" style="color:inherit; text-decoration:underline; font-weight:600; margin-left:6px;">Open official page</a>`;
+        }
+        showStatus(msg, 'warning');
+        return;
+      }
+
+      if (data.status === 'restricted') {
+        showStatus(data.error || 'YouTube temporary verification required. Please wait a moment and click "Get video" again.', 'warning');
+        return;
+      }
+
+      // Success
+      hideStatus();
+      currentMetadata = data;
+      renderResult(data);
+
+    } catch (err) {
+      resetInspectButton();
+      // Keep pasted URL intact
+      showStatus('Network connection error: ' + err.message + '. Please verify your connection and try again.', 'error');
+    }
+  }
+
+  function resetInspectButton() {
+    inspectBtn.disabled = false;
+    inspectSpinner.classList.add('hidden');
+    inspectBtnText.textContent = 'Get video';
+  }
+
+  // =========================================================================
+  // Render Result Box (Directly Below Input)
+  // =========================================================================
+  function renderResult(data) {
+    selectedClipIndex = 0;
+    resultTitle.textContent = data.title || 'Untitled broadcast';
+    resultCreator.textContent = data.creator || 'Creator';
+    resultPlatformPill.textContent = data.platform || 'Public Stream';
+    resultThumb.src = data.thumbnail || 'https://via.placeholder.com/320x180?text=No+Thumbnail';
+
+    // Vertical thumbnail layout
+    if (data.isVertical && thumbCol) {
+      thumbCol.classList.add('is-vertical');
+    } else if (thumbCol) {
+      thumbCol.classList.remove('is-vertical');
+    }
+
+    // Duration Overlay
+    const durStr = data.durationFormatted || (data.duration ? formatDuration(data.duration) : null);
+    if (durStr) {
+      resultDurationPill.textContent = durStr;
+      resultDurationPill.classList.remove('hidden');
+      if (trimEnd) trimEnd.value = durStr;
+    } else {
+      resultDurationPill.classList.add('hidden');
+    }
+
+    // Stream State & Action Button Label
+    if (data.status === 'live' || data.isLive) {
+      resultStatePill.textContent = '🔴 Live now';
+      resultStatePill.className = 'meta-tag tag-live';
+    } else {
+      resultStatePill.textContent = '● Ready to save';
+      resultStatePill.className = 'meta-tag tag-replay';
+    }
+
+    // Multi-video Carousel Clips handling
+    if (data.clips && data.clips.length > 1 && carouselClipSection && clipPicker) {
+      carouselClipSection.classList.remove('hidden');
+      clipCountLabel.textContent = `${data.clips.length} clips available in this post`;
+      clipPicker.innerHTML = '';
+
+      data.clips.forEach((clip, idx) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = `clip-card ${idx === 0 ? 'active' : ''}`;
+        card.setAttribute('role', 'radio');
+        card.setAttribute('aria-checked', idx === 0 ? 'true' : 'false');
+        card.innerHTML = `
+          <div class="clip-thumb-wrap">
+            <img src="${clip.thumbnail || data.thumbnail || ''}" alt="Clip ${idx + 1}" class="clip-thumb">
+            ${clip.durationFormatted ? `<span class="clip-duration">${clip.durationFormatted}</span>` : ''}
+          </div>
+          <div class="clip-info">
+            <span class="clip-title">${clip.title || `Clip ${idx + 1}`}</span>
+            <span class="clip-tag">${clip.formats && clip.formats[0] ? clip.formats[0].resolution : 'Video'}</span>
+          </div>
+        `;
+
+        card.addEventListener('click', () => {
+          selectedClipIndex = idx;
+          clipPicker.querySelectorAll('.clip-card').forEach(c => {
+            c.classList.remove('active');
+            c.setAttribute('aria-checked', 'false');
+          });
+          card.classList.add('active');
+          card.setAttribute('aria-checked', 'true');
+
+          // Switch active clip details
+          resultTitle.textContent = clip.title || `${data.title} (Clip ${idx + 1})`;
+          if (clip.thumbnail) resultThumb.src = clip.thumbnail;
+          if (clip.durationFormatted) {
+            resultDurationPill.textContent = clip.durationFormatted;
+            resultDurationPill.classList.remove('hidden');
+          }
+          if (clip.isVertical && thumbCol) {
+            thumbCol.classList.add('is-vertical');
+          } else if (thumbCol) {
+            thumbCol.classList.remove('is-vertical');
+          }
+
+          setMode(currentMode);
+        });
+
+        clipPicker.appendChild(card);
+      });
+    } else if (carouselClipSection) {
+      carouselClipSection.classList.add('hidden');
+    }
+
+    // Default to Video Mode
+    setMode('video');
+
+    // Show result card directly under input
+    resultCard.classList.remove('hidden');
+    resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function getActiveFormats() {
+    if (!currentMetadata) return [];
+    if (currentMetadata.clips && currentMetadata.clips.length > 1 && currentMetadata.clips[selectedClipIndex]) {
+      return currentMetadata.clips[selectedClipIndex].formats || [];
+    }
+    return currentMetadata.formats || [];
+  }
+
+  function getActiveHasAudio() {
+    if (!currentMetadata) return true;
+    if (currentMetadata.clips && currentMetadata.clips.length > 1 && currentMetadata.clips[selectedClipIndex]) {
+      return currentMetadata.clips[selectedClipIndex].hasAudio !== false;
+    }
+    return currentMetadata.hasAudio !== false;
+  }
+
+  // =========================================================================
+  // Mode Tabs (Video + Audio vs Audio Only)
+  // =========================================================================
+  tabVideo.addEventListener('click', () => setMode('video'));
+  tabAudio.addEventListener('click', () => setMode('audio'));
+
+  function setMode(mode) {
+    currentMode = mode;
+    const hasAudio = getActiveHasAudio();
+
+    if (mode === 'video') {
+      tabVideo.classList.add('active');
+      tabVideo.setAttribute('aria-selected', 'true');
+      tabAudio.classList.remove('active');
+      tabAudio.setAttribute('aria-selected', 'false');
+
+      if (!hasAudio) {
+        audioStatusBadge.classList.add('is-silent');
+        audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_silent_headline') : '🔇 No audio in source');
+        audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
+      } else {
+        audioStatusBadge.classList.remove('is-silent');
+        audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_included_headline') : '✓ Includes Original Audio');
+        audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_included_desc') : 'Video and high-fidelity audio streams are merged on the fly so your MP4 has full sound.');
+      }
+
+      populateVideoFormats();
+    } else {
+      tabAudio.classList.add('active');
+      tabAudio.setAttribute('aria-selected', 'true');
+      tabVideo.classList.remove('active');
+      tabVideo.setAttribute('aria-selected', 'false');
+
+      audioStatusBadge.classList.remove('is-silent');
+      audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_only_headline') : '🎵 Audio-Only Extraction');
+      audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_only_desc') : 'Extracts original synchronized audio as high-fidelity MP3 (320 kbps) or original AAC.');
+
+      populateAudioFormats();
+    }
+    updateDownloadButtonLabel();
+  }
+
+  function populateVideoFormats() {
+    formatSelect.innerHTML = '';
+    const formats = getActiveFormats();
+    const hasAudio = getActiveHasAudio();
+
+    if (formats && formats.length > 0) {
+      formats.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = f.formatId;
+        const sizeTag = f.filesizeFormatted ? ` (~${f.filesizeFormatted})` : '';
+        const resLabel = f.resolution || 'HD';
+        const audioNote = (f.hasAudio === false || !hasAudio) ? 'Video only (Silent source)' : 'Includes audio';
+        opt.textContent = f.label || `${resLabel}${sizeTag} — ${audioNote}`;
+        opt.setAttribute('data-res', resLabel);
+        opt.setAttribute('data-size', f.filesizeApprox || 0);
+        formatSelect.appendChild(opt);
+      });
+    } else {
+      const opt = document.createElement('option');
+      opt.value = 'best';
+      opt.textContent = `Best Available (MP4) — ${hasAudio ? 'Includes audio' : 'Silent source'}`;
+      opt.setAttribute('data-res', 'Best Available');
+      formatSelect.appendChild(opt);
+    }
+  }
+
+  function populateAudioFormats() {
+    formatSelect.innerHTML = '';
+    if (!currentMetadata) return;
+
+    const dur = currentMetadata.duration || 3600;
+    const mp3Bytes = Math.round((320 * 1000 / 8) * dur);
+    const m4aBytes = Math.round((128 * 1000 / 8) * dur);
+
+    const optMp3 = document.createElement('option');
+    optMp3.value = 'mp3_320';
+    optMp3.textContent = `MP3 (320 kbps High Quality Audio) — ~${formatBytes(mp3Bytes)}`;
+    optMp3.setAttribute('data-res', 'MP3 320k');
+    optMp3.setAttribute('data-size', mp3Bytes);
+    formatSelect.appendChild(optMp3);
+
+    const optM4a = document.createElement('option');
+    optM4a.value = 'm4a_aac';
+    optM4a.textContent = `M4A (Original AAC Audio Track) — ~${formatBytes(m4aBytes)}`;
+    optM4a.setAttribute('data-res', 'M4A');
+    optM4a.setAttribute('data-size', m4aBytes);
+    formatSelect.appendChild(optM4a);
+  }
+
+  formatSelect.addEventListener('change', () => {
+    updateDownloadButtonLabel();
+    updateTrimCalculation();
+  });
+
+  // =========================================================================
+  // Prominent Download Button Label Sync
+  // =========================================================================
+  function updateDownloadButtonLabel() {
+    if (!currentMetadata) return;
+
+    // If live broadcast
+    if (currentMetadata.isLive || currentMetadata.status === 'live') {
+      downloadBtnText.textContent = window.StreamVaultI18n ? StreamVaultI18n.t('btn_start_recording') : 'Start recording';
+      return;
+    }
+
+    const opt = formatSelect.selectedOptions[0];
+    const resText = opt ? (opt.getAttribute('data-res') || opt.textContent.split('—')[0].trim()) : 'HD';
+    const hasAudio = getActiveHasAudio();
+
+    if (currentMode === 'audio') {
+      const isMp3 = formatSelect.value === 'mp3_320';
+      downloadBtnText.textContent = isMp3
+        ? (window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp3') : 'Download MP3 (320 kbps)')
+        : (window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_m4a') : 'Download M4A Audio');
+    } else {
+      if (!hasAudio) {
+        const dlText = window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp4') : 'Download MP4';
+        const silentText = window.StreamVaultI18n ? StreamVaultI18n.t('silent_source') : 'Silent Source';
+        downloadBtnText.textContent = `${dlText} (${resText} · ${silentText})`;
+      } else {
+        const dlText = window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp4') : 'Download MP4';
+        const soundText = window.StreamVaultI18n ? StreamVaultI18n.t('with_sound') : 'With Sound';
+        downloadBtnText.textContent = `${dlText} (${resText} · ${soundText})`;
+      }
+    }
+  }
+
+  // =========================================================================
+  // Clip & Trim Calculations
+  // =========================================================================
+  if (trimStart && trimEnd) {
+    trimStart.addEventListener('input', updateTrimCalculation);
+    trimEnd.addEventListener('input', updateTrimCalculation);
+  }
+
+  presetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!currentMetadata) return;
+      const totalDur = currentMetadata.duration || 3600;
+      const preset = btn.getAttribute('data-preset');
+
+      if (preset === 'full') {
+        trimStart.value = '00:00:00';
+        trimEnd.value = formatDuration(totalDur);
+      } else if (preset === '10m') {
+        trimStart.value = '00:00:00';
+        trimEnd.value = formatDuration(Math.min(600, totalDur));
+      } else if (preset === '30m') {
+        trimStart.value = '00:00:00';
+        trimEnd.value = formatDuration(Math.min(1800, totalDur));
+      } else if (preset === '60m') {
+        trimStart.value = '00:00:00';
+        trimEnd.value = formatDuration(Math.min(3600, totalDur));
+      }
+      updateTrimCalculation();
+    });
+  });
+
+  function updateTrimCalculation() {
+    if (!currentMetadata || !trimStart || !trimEnd || !trimSizeCalc) return;
+    const totalDur = currentMetadata.duration || 3600;
+    const startSec = parseSeconds(trimStart.value) || 0;
+    const endSec = parseSeconds(trimEnd.value) || totalDur;
+    const clipSec = Math.max(1, endSec - startSec);
+
+    const isFull = (startSec === 0 && endSec >= totalDur);
+    if (isFull) {
+      trimSizeCalc.innerHTML = 'Selected segment: <strong>Full video</strong>';
+      updateDownloadButtonLabel();
+      return;
+    }
+
+    const opt = formatSelect.selectedOptions[0];
+    const totalBytes = opt ? parseInt(opt.getAttribute('data-size') || 0, 10) : 0;
+    let clipBytes = 0;
+
+    if (currentMode === 'audio') {
+      const bitRate = formatSelect.value === 'mp3_320' ? 320 : 128;
+      clipBytes = Math.round((bitRate * 1000 / 8) * clipSec);
+    } else if (totalBytes > 0 && totalDur > 0) {
+      clipBytes = Math.round(totalBytes * (clipSec / totalDur));
+    }
+
+    const sizeStr = clipBytes > 0 ? ` (~${formatBytes(clipBytes)})` : '';
+    trimSizeCalc.innerHTML = `Selected segment: <strong>${trimStart.value} to ${trimEnd.value}</strong>${sizeStr}`;
+
+    const optRes = opt ? opt.getAttribute('data-res') : 'MP4';
+    if (currentMode === 'audio') {
+      downloadBtnText.textContent = `Download Audio Clip (${formatDuration(clipSec)})`;
+    } else {
+      downloadBtnText.textContent = `Download MP4 Clip (${optRes} • ${formatDuration(clipSec)})`;
+    }
+  }
+
+  // =========================================================================
+  // Download Action Execution
+  // =========================================================================
+  downloadBtn.addEventListener('click', () => {
+    if (!currentMetadata) return;
+
+    // IF LIVE: Start recording
+    if (currentMetadata.isLive || currentMetadata.status === 'live') {
+      startLiveRecording();
+      return;
+    }
+
+    // IF REPLAY / VIDEO: Immediate browser direct streaming download
+    triggerDirectDownload();
+  });
+
+  function buildDirectDownloadUrl() {
+    if (!currentMetadata) return null;
+    const isAudio = currentMode === 'audio';
+    const isMp3 = isAudio && (formatSelect.value === 'mp3_320');
+    const fmt = isAudio ? 'audio_only' : (formatSelect.value || 'best');
+
+    let targetUrl = currentMetadata.url;
+    let targetTitle = currentMetadata.title || 'video';
+    if (currentMetadata.clips && currentMetadata.clips.length > 1 && currentMetadata.clips[selectedClipIndex]) {
+      targetUrl = currentMetadata.clips[selectedClipIndex].selectedUrl || currentMetadata.url;
+      targetTitle = currentMetadata.clips[selectedClipIndex].title || targetTitle;
+    }
+
+    let url = `/api/stream-download?url=${encodeURIComponent(targetUrl)}&formatId=${encodeURIComponent(fmt)}&title=${encodeURIComponent(targetTitle)}`;
+
+    if (isAudio) {
+      url += `&audioOnly=true&audioFormat=${isMp3 ? 'mp3' : 'm4a'}`;
+    }
+
+    // Check if trimmed
+    const startVal = trimStart ? trimStart.value.trim() : '';
+    const endVal = trimEnd ? trimEnd.value.trim() : '';
+    const totalDur = currentMetadata.duration || 3600;
+    const isTrimmed = (startVal && startVal !== '00:00:00') || (endVal && endVal !== formatDuration(totalDur));
+
+    if (isTrimmed) {
+      if (startVal) url += `&startTime=${encodeURIComponent(startVal)}`;
+      if (endVal) url += `&endTime=${encodeURIComponent(endVal)}`;
+    }
+
+    return url;
+  }
+
+  function triggerDirectDownload() {
+    const downloadUrl = buildDirectDownloadUrl();
+    if (!downloadUrl || !currentMetadata) return;
+
+    // Show dynamic feedback based on resolution
+    const opt = formatSelect.selectedOptions[0];
+    const optText = opt ? opt.textContent : '';
+    const is4K = formatSelect.value === '2160p' || optText.includes('4K') || optText.includes('2160');
+    const isAudio = currentMode === 'audio';
+
+    if (feedbackTitle && feedbackBody) {
+      if (is4K) {
+        feedbackTitle.textContent = 'Preparing 4K Download...';
+        feedbackBody.textContent = 'Merging 4K video (3840x2160) + high-fidelity audio with FFmpeg. 4K files have ultra-high resolution and may take a moment to assemble.';
+      } else if (isAudio) {
+        feedbackTitle.textContent = 'Extracting audio track...';
+        feedbackBody.textContent = 'Converting and streaming synchronized audio directly to your browser download manager.';
+      } else {
+        feedbackTitle.textContent = 'Starting download in your browser...';
+        feedbackBody.textContent = 'Your file is streaming directly to your browser\'s download manager with full sound.';
+      }
+    }
+
+    // Show clear inline status feedback directly below buttons
+    downloadFeedback.classList.remove('hidden');
+    downloadFeedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
+    const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
+
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.setAttribute('download', filename);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  copyLinkBtn.addEventListener('click', () => {
+    const downloadUrl = buildDirectDownloadUrl();
+    if (!downloadUrl) return;
+
+    const fullUrl = window.location.origin + downloadUrl;
+    navigator.clipboard.writeText(fullUrl).then(() => {
+      copyLinkBtnText.textContent = '✓ Link copied!';
+      setTimeout(() => {
+        copyLinkBtnText.textContent = 'Copy direct link';
+      }, 2500);
+    }).catch(() => {
+      prompt('Copy download link:', fullUrl);
+    });
+  });
+
+  const downloadAnotherBtn = document.getElementById('downloadAnotherBtn');
+  if (downloadAnotherBtn) {
+    downloadAnotherBtn.addEventListener('click', () => {
+      resultCard.classList.add('hidden');
+      liveCard.classList.add('hidden');
+      downloadFeedback.classList.add('hidden');
+      streamUrlInput.value = '';
+      streamUrlInput.focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  // =========================================================================
+  // Live Stream Recording Flow
+  // =========================================================================
+  async function startLiveRecording() {
+    if (!currentMetadata) return;
+
+    downloadBtn.disabled = true;
+    showStatus('<span class="spinner" aria-hidden="true"></span> Connecting to live broadcast edge...', 'loading');
+
+    try {
+      const res = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: currentMetadata.url,
+          isLive: true,
+          formatId: formatSelect.value || 'best',
+          title: currentMetadata.title,
+          creator: currentMetadata.creator,
+          thumbnail: currentMetadata.thumbnail,
+          platform: currentMetadata.platform
+        })
+      });
+
+      const data = await res.json();
+      downloadBtn.disabled = false;
+      hideStatus();
+
+      if (!res.ok) {
+        showStatus(data.error || 'Failed to start live recording.', 'error');
+        return;
+      }
+
+      activeJobId = data.jobId;
+      resultCard.classList.add('hidden');
+      liveCard.classList.remove('hidden');
+      liveCompletedSection.classList.add('hidden');
+      stopRecordingBtn.classList.remove('hidden');
+      stopRecordingBtn.disabled = false;
+      stopRecordingBtn.textContent = 'Stop and save';
+
+      if (pollInterval) clearInterval(pollInterval);
+      pollJob(activeJobId);
+      pollInterval = setInterval(() => pollJob(activeJobId), 1500);
+
+      liveCard.scrollIntoView({ behavior: 'smooth' });
+
+    } catch (err) {
+      downloadBtn.disabled = false;
+      showStatus('Error starting recording: ' + err.message, 'error');
+    }
+  }
+
+  async function pollJob(jobId) {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`);
+      if (!res.ok) {
+        clearInterval(pollInterval);
+        return;
+      }
+
+      const job = await res.json();
+      liveElapsed.textContent = formatDuration(job.progress.elapsedSeconds || 0);
+      liveSize.textContent = job.progress.sizeFormatted || '0 B';
+
+      if (job.status === 'finalizing') {
+        stopRecordingBtn.disabled = true;
+        stopRecordingBtn.textContent = 'Finalizing and verifying sound...';
+      } else if (job.status === 'completed') {
+        clearInterval(pollInterval);
+        stopRecordingBtn.classList.add('hidden');
+        liveCompletedSection.classList.remove('hidden');
+        if (job.file) {
+          liveCompletedDetails.textContent = `Size: ${job.file.sizeFormatted} • Duration: ${formatDuration(job.file.durationSeconds)} • Audio verified`;
+          liveDownloadFinalBtn.href = job.file.downloadUrl;
+        }
+      } else if (job.status === 'failed' || job.status === 'interrupted') {
+        clearInterval(pollInterval);
+        stopRecordingBtn.classList.add('hidden');
+        showStatus(`Recording ended: ${job.error || 'The live broadcast finished or encountered a network interruption.'}`, 'warning');
+      }
+    } catch (err) {
+      console.warn('Poll error:', err);
+    }
+  }
+
+  stopRecordingBtn.addEventListener('click', async () => {
+    if (!activeJobId) return;
+    stopRecordingBtn.disabled = true;
+    stopRecordingBtn.textContent = 'Finalizing...';
+
+    try {
+      await fetch(`/api/jobs/${activeJobId}/stop`, { method: 'POST' });
+    } catch (err) {
+      showStatus('Error stopping recording: ' + err.message, 'error');
+    }
+  });
+
+  // =========================================================================
+  // Status Banner Helpers
+  // =========================================================================
+  function showStatus(message, type = 'error') {
+    statusMessage.innerHTML = message;
+    statusMessage.className = `status-banner status-${type}`;
+    statusMessage.classList.remove('hidden');
+  }
+
+  function hideStatus() {
+    statusMessage.classList.add('hidden');
+    statusMessage.innerHTML = '';
+  }
+
+  // =========================================================================
+  // Utility Functions
+  // =========================================================================
+  function formatBytes(bytes) {
+    if (!bytes || isNaN(bytes) || bytes <= 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  }
+
+  function formatDuration(totalSeconds) {
+    if (!totalSeconds || isNaN(totalSeconds) || totalSeconds <= 0) return '00:00:00';
+    const hrs = Math.floor(totalSeconds / 3600);
+    const mins = Math.floor((totalSeconds % 3600) / 60);
+    const secs = totalSeconds % 60;
+    return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
+
+  function parseSeconds(str) {
+    if (!str) return 0;
+    const parts = str.trim().split(':').map(Number);
+    if (parts.length === 3) {
+      return (parts[0] * 3600) + (parts[1] * 60) + parts[2];
+    } else if (parts.length === 2) {
+      return (parts[0] * 60) + parts[1];
+    } else if (parts.length === 1 && !isNaN(parts[0])) {
+      return parts[0];
+    }
+    return 0;
+  }
+
+  // Listen for language change events to re-render dynamic preview strings
+  window.addEventListener('streamvault:langChange', () => {
+    updateDownloadButtonLabel();
+    if (currentMetadata) {
+      setMode(currentMode);
+    }
+  });
+});

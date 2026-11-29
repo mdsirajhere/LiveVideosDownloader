@@ -1,0 +1,23 @@
+# Caddyfile - Automatic SSL Reverse Proxy & Domain Consolidation
+# Automatically issues free HTTPS certificates for all domains and handles 301 canonical redirects.
+
+# 1. Secondary Domains & WWW Redirect -> Canonical https://livevideodownloader.com
+www.livevideodownloader.com, livevideodownloader.org, www.livevideodownloader.org, livevideodownloader.online, www.livevideodownloader.online {
+    redir https://livevideodownloader.com{uri} permanent
+}
+
+# 2. Main Canonical Domain
+livevideodownloader.com {
+    reverse_proxy streamvault:3000
+
+    # High-performance compression
+    encode gzip zstd
+
+    # Security & Privacy Headers
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    }
+}

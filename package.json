@@ -1,0 +1,27 @@
+{
+  "name": "stream-recorder",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/e2e.test.js",
+    "test:domains": "node test_domain_redirects.js",
+    "test:seo": "node test_seo_metadata.js",
+    "pages:dev": "wrangler pages dev public",
+    "deploy:pages": "wrangler pages deploy public"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "nodemailer": "^10.6.1",
+    "uuid": "^14.0.3"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^25.18.1"
+  }
+}

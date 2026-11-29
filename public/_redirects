@@ -1,0 +1,17 @@
+# Cloudflare Pages / Netlify Redirects & Rewrites
+
+# 1. Canonical Domain 301 Redirection (Consolidate .org, .online, and www to https://livevideodownloader.com)
+https://livevideodownloader.org/* https://livevideodownloader.com/:splat 301!
+https://www.livevideodownloader.org/* https://livevideodownloader.com/:splat 301!
+https://livevideodownloader.online/* https://livevideodownloader.com/:splat 301!
+https://www.livevideodownloader.online/* https://livevideodownloader.com/:splat 301!
+https://www.livevideodownloader.com/* https://livevideodownloader.com/:splat 301!
+
+# 2. Clean URL rewrites for trust & content pages
+/privacy   /privacy.html   200
+/terms     /terms.html     200
+/dmca      /dmca.html      200
+/about     /about.html     200
+/contact   /contact.html   200
+/sitemap   /sitemap.xml    200
+/robot.txt /robots.txt     200
