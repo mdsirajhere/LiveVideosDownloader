@@ -326,6 +326,11 @@ app.get(['/sitemap.xml', '/sitemap'], (req, res) => {
   res.sendFile('sitemap.xml', { root: publicDir });
 });
 
+app.get('/sitemap.xsl', (req, res) => {
+  res.type('text/xsl');
+  res.sendFile('sitemap.xsl', { root: publicDir });
+});
+
 // Start auto-cleanup
 FileCleaner.startCleanupInterval(5);
 

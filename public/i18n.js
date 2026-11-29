@@ -855,7 +855,8 @@ function applyTranslations() {
     select.value = currentLang;
   });
 
-  // Dispatch custom event for dynamic components (app.js)
+  // Dispatch custom events for dynamic components (app.js)
+  window.dispatchEvent(new CustomEvent('lvd:langChange', { detail: { lang: currentLang } }));
   window.dispatchEvent(new CustomEvent('streamvault:langChange', { detail: { lang: currentLang } }));
 }
 

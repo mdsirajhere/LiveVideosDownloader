@@ -42,13 +42,15 @@ assert(robots.includes('User-agent: Googlebot'), 'Must include Googlebot');
 assert(robots.includes('User-agent: Bingbot'), 'Must include Bingbot');
 assert(robots.includes('User-agent: Yandex'), 'Must include Yandex');
 assert(robots.includes('Sitemap: https://livevideodownloader.com/sitemap.xml'), 'Must reference sitemap.xml');
-assert(robots.includes('Host: https://livevideodownloader.com'), 'Must declare Host for Yandex');
+assert(robots.includes('Host: livevideodownloader.com') || robots.includes('Host: https://livevideodownloader.com'), 'Must declare Host for Yandex');
 console.log('  ✓ robots.txt configured with explicit Google, Bing, and Yandex directives');
 
-// 3. Verify Sitemap.xml
-console.log('\n[Test 3] Verifying sitemap.xml XML syntax and multilingual alternates...');
+// 3. Verify Sitemap.xml & Sitemap.xsl
+console.log('\n[Test 3] Verifying sitemap.xml XML syntax, XSL styling and multilingual alternates...');
 const sitemap = fs.readFileSync(path.join(PUBLIC_DIR, 'sitemap.xml'), 'utf8');
 assert(sitemap.includes('xmlns:xhtml="http://www.w3.org/1999/xhtml"'), 'Must include xhtml namespace');
+assert(sitemap.includes('href="/sitemap.xsl"'), 'Must link to sitemap.xsl for browser viewing');
+assert(fs.existsSync(path.join(PUBLIC_DIR, 'sitemap.xsl')), 'sitemap.xsl must exist on disk');
 for (const file of HTML_FILES) {
   const urlLoc = file.isHome ? 'https://livevideodownloader.com/' : `https://livevideodownloader.com${file.path}`;
   assert(sitemap.includes(`<loc>${urlLoc}</loc>`), `Sitemap must contain ${urlLoc}`);

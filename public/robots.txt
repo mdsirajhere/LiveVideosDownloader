@@ -31,7 +31,7 @@ Disallow: /api/
 Disallow: /status/
 
 # Host Directive (Supported by Yandex)
-Host: https://livevideodownloader.com
+Host: livevideodownloader.com
 
 # XML Sitemap
 Sitemap: https://livevideodownloader.com/sitemap.xml

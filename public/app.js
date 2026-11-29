@@ -1,4 +1,5 @@
-// StreamVault — Clean, Accessible YouTube & Stream Downloader
+// Live Video Downloader — Fast, Clean, Accessible Video & Stream Downloader
+const I18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
 document.addEventListener('DOMContentLoaded', () => {
   // Elements: Form & Inputs
   const urlForm = document.getElementById('urlForm');
@@ -304,14 +305,15 @@ document.addEventListener('DOMContentLoaded', () => {
       tabAudio.classList.remove('active');
       tabAudio.setAttribute('aria-selected', 'false');
 
+      const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
       if (!hasAudio) {
         audioStatusBadge.classList.add('is-silent');
-        audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_silent_headline') : '🔇 No audio in source');
-        audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
+        audioStatusHeadline.textContent = (i18n ? i18n.t('audio_silent_headline') : '🔇 No audio in source');
+        audioStatusDescription.textContent = (i18n ? i18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
       } else {
         audioStatusBadge.classList.remove('is-silent');
-        audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_included_headline') : '✓ Includes Original Audio');
-        audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_included_desc') : 'Video and high-fidelity audio streams are merged on the fly so your MP4 has full sound.');
+        audioStatusHeadline.textContent = (i18n ? i18n.t('audio_included_headline') : '✓ Includes Original Audio');
+        audioStatusDescription.textContent = (i18n ? i18n.t('audio_included_desc') : 'Video and high-fidelity audio streams are merged on the fly so your MP4 has full sound.');
       }
 
       populateVideoFormats();
@@ -321,9 +323,10 @@ document.addEventListener('DOMContentLoaded', () => {
       tabVideo.classList.remove('active');
       tabVideo.setAttribute('aria-selected', 'false');
 
+      const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
       audioStatusBadge.classList.remove('is-silent');
-      audioStatusHeadline.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_only_headline') : '🎵 Audio-Only Extraction');
-      audioStatusDescription.textContent = (window.StreamVaultI18n ? StreamVaultI18n.t('audio_only_desc') : 'Extracts original synchronized audio as high-fidelity MP3 (320 kbps) or original AAC.');
+      audioStatusHeadline.textContent = (i18n ? i18n.t('audio_only_headline') : '🎵 Audio-Only Extraction');
+      audioStatusDescription.textContent = (i18n ? i18n.t('audio_only_desc') : 'Extracts original synchronized audio as high-fidelity MP3 (320 kbps) or original AAC.');
 
       populateAudioFormats();
     }
@@ -389,10 +392,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   function updateDownloadButtonLabel() {
     if (!currentMetadata) return;
+    const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
 
     // If live broadcast
     if (currentMetadata.isLive || currentMetadata.status === 'live') {
-      downloadBtnText.textContent = window.StreamVaultI18n ? StreamVaultI18n.t('btn_start_recording') : 'Start recording';
+      downloadBtnText.textContent = i18n ? i18n.t('btn_start_recording') : 'Start recording';
       return;
     }
 
@@ -403,16 +407,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (currentMode === 'audio') {
       const isMp3 = formatSelect.value === 'mp3_320';
       downloadBtnText.textContent = isMp3
-        ? (window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp3') : 'Download MP3 (320 kbps)')
-        : (window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_m4a') : 'Download M4A Audio');
+        ? (i18n ? i18n.t('btn_download_mp3') : 'Download MP3 (320 kbps)')
+        : (i18n ? i18n.t('btn_download_m4a') : 'Download M4A Audio');
     } else {
       if (!hasAudio) {
-        const dlText = window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp4') : 'Download MP4';
-        const silentText = window.StreamVaultI18n ? StreamVaultI18n.t('silent_source') : 'Silent Source';
+        const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
+        const silentText = i18n ? i18n.t('silent_source') : 'Silent Source';
         downloadBtnText.textContent = `${dlText} (${resText} · ${silentText})`;
       } else {
-        const dlText = window.StreamVaultI18n ? StreamVaultI18n.t('btn_download_mp4') : 'Download MP4';
-        const soundText = window.StreamVaultI18n ? StreamVaultI18n.t('with_sound') : 'With Sound';
+        const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
+        const soundText = i18n ? i18n.t('with_sound') : 'With Sound';
         downloadBtnText.textContent = `${dlText} (${resText} · ${soundText})`;
       }
     }
@@ -744,10 +748,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // Listen for language change events to re-render dynamic preview strings
-  window.addEventListener('streamvault:langChange', () => {
+  const onLangChange = () => {
     updateDownloadButtonLabel();
     if (currentMetadata) {
       setMode(currentMode);
     }
-  });
+  };
+  window.addEventListener('lvd:langChange', onLangChange);
+  window.addEventListener('streamvault:langChange', onLangChange);
 });
