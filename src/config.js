@@ -24,12 +24,18 @@ const config = {
   nodePath: process.env.NODE_PATH || 'node',
   cookiesPath: (() => {
     if (process.env.YOUTUBE_COOKIES) {
-      const cPath = path.resolve(__dirname, '../downloads/youtube_cookies.txt');
+      const cPath = '/tmp/youtube_cookies.txt';
       try {
-        fs.mkdirSync(path.dirname(cPath), { recursive: true });
-        fs.writeFileSync(cPath, process.env.YOUTUBE_COOKIES, 'utf8');
+        let cookieContent = process.env.YOUTUBE_COOKIES.replace(/\\n/g, '\n').trim();
+        if (!cookieContent.includes('# Netscape HTTP Cookie File')) {
+          cookieContent = `# Netscape HTTP Cookie File\n# This is a generated cookie file for yt-dlp\n\n${cookieContent}\n`;
+        }
+        fs.writeFileSync(cPath, cookieContent, 'utf8');
+        console.log('[Config] Successfully configured YouTube cookies at:', cPath);
         return cPath;
-      } catch {}
+      } catch (err) {
+        console.error('[Config] Failed to write cookies file:', err);
+      }
     }
     const defaultCookies = path.resolve(__dirname, '../cookies.txt');
     return fs.existsSync(defaultCookies) ? defaultCookies : null;
