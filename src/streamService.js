@@ -248,11 +248,10 @@ class StreamService {
     }
     const safeTitle = encodeURIComponent(`${trimmedTitle}.${ext}`);
 
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-
     // If HEAD request, respond immediately so client pre-check succeeds without downloading full body
     if (req.method === 'HEAD') {
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
       return res.status(200).end();
     }
 
@@ -326,17 +325,26 @@ class StreamService {
     } catch (err) {
       console.error('[DirectReplay] getUrls error:', err);
       if (!res.headersSent) {
-        return res.status(502).json({ error: 'Stream extraction error: ' + err.message });
+        res.setHeader('Content-Type', 'application/json');
+        const isBotCheck = err.message && (err.message.includes('bot') || err.message.includes('Sign in'));
+        const userMsg = isBotCheck
+          ? 'YouTube Cloud Bot Check: YouTube is requiring session verification for this server IP. Please add YOUTUBE_COOKIES in Render Environment variables to download YouTube videos.'
+          : 'Stream extraction error: ' + err.message;
+        return res.status(502).json({ error: userMsg });
       }
       return;
     }
 
     if (!urls || urls.length === 0) {
       if (!res.headersSent) {
+        res.setHeader('Content-Type', 'application/json');
         return res.status(404).json({ error: 'No media stream URLs found for this replay.' });
       }
       return;
     }
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
 
     let ffmpegArgs = [];
     const httpHeaders = 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n';
