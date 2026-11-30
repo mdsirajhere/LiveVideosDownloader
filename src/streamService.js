@@ -227,13 +227,11 @@ class StreamService {
   static async streamDirectReplay({ url, formatId, title, startTime, endTime, audioOnly, audioFormat, res, req }) {
     const formatSpec = buildFormatSpec(formatId);
 
-    let childYtdlp = null;
-    let childFfmpeg = null;
+    let childProc = null;
 
     req.on('close', () => {
       if (!res.writableEnded) {
-        if (childYtdlp && !childYtdlp.killed) childYtdlp.kill('SIGKILL');
-        if (childFfmpeg && !childFfmpeg.killed) childFfmpeg.kill('SIGKILL');
+        if (childProc && !childProc.killed) childProc.kill('SIGKILL');
       }
     });
 
@@ -257,192 +255,77 @@ class StreamService {
       return res.status(200).end();
     }
 
-    const getUrls = () => new Promise((resolve, reject) => {
-      const runProc = (customExtractorArgs) => {
-        const procArgs = [
-          '--no-playlist',
-          '--no-warnings'
-        ];
-        if (url.includes('youtube.com') || url.includes('youtu.be')) {
-          if (config.nodePath) procArgs.push('--js-runtimes', `node:${config.nodePath}`);
-          if (config.cookiesPath) procArgs.push('--cookies', config.cookiesPath);
-          procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=android');
-        } else {
-          procArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
-        }
-        procArgs.push('-f', formatSpec);
-        procArgs.push('-g', url);
+    const ytdlpArgs = [
+      '--no-playlist',
+      '--no-warnings'
+    ];
 
-        const ffmpegDir = config.ffmpegPath ? path.dirname(config.ffmpegPath) : '/opt/homebrew/bin';
-        const child = spawn(config.ytdlpPath, procArgs, {
-          env: {
-            ...process.env,
-            PATH: `${ffmpegDir}:${process.env.PATH || ''}`
-          }
-        });
-        childYtdlp = child;
-        child.on('error', (err) => {
-          reject(new Error(`Failed to spawn yt-dlp: ${err.message}`));
-        });
-        let outBuf = '';
-        let errBuf = '';
-
-        child.stdout.on('data', d => { outBuf += d.toString(); });
-        child.stderr.on('data', d => { errBuf += d.toString(); });
-
-        child.on('close', code => {
-          if (code === 0 && outBuf.trim()) {
-            const urls = outBuf.trim().split('\n').map(s => s.trim()).filter(s => s.startsWith('http'));
-            if (urls.length > 0) return resolve(urls);
-          }
-          if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            // Fallback: try android client explicitly
-            return runProc('youtube:player_client=android');
-          }
-          if (customExtractorArgs === 'youtube:player_client=android') {
-            return runProc('youtube:player_client=tv_samsung');
-          }
-          if (customExtractorArgs === 'youtube:player_client=tv_samsung') {
-            return runProc('youtube:player_client=ios');
-          }
-          reject(new Error(`Failed to resolve stream URLs (${code}): ${errBuf.trim()}`));
-        });
-
-        child.on('error', err => {
-          if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            return runProc('youtube:player_client=tv_samsung');
-          }
-          reject(err);
-        });
-      };
-
-      runProc(null);
-    });
-
-    let urls;
-    try {
-      console.log(`[DirectReplay] Fetching stream URLs for url=${url}, formatId=${formatId}, formatSpec=${formatSpec}`);
-      urls = await getUrls();
-      console.log(`[DirectReplay] Resolved ${urls.length} URLs:`, urls);
-    } catch (err) {
-      console.error('[DirectReplay] getUrls error:', err);
-      if (!res.headersSent) {
-        res.setHeader('Content-Type', 'application/json');
-        const isBotCheck = err.message && (err.message.includes('bot') || err.message.includes('Sign in'));
-        const userMsg = isBotCheck
-          ? 'YouTube Cloud Bot Check: YouTube is requiring session verification for this server IP. Please add YOUTUBE_COOKIES in Render Environment variables to download YouTube videos.'
-          : 'Stream extraction error: ' + err.message;
-        return res.status(502).json({ error: userMsg });
-      }
-      return;
+    if (url.includes('youtube.com') || url.includes('youtu.be')) {
+      if (config.nodePath) ytdlpArgs.push('--js-runtimes', `node:${config.nodePath}`);
+      if (config.cookiesPath) ytdlpArgs.push('--cookies', config.cookiesPath);
+      ytdlpArgs.push('--extractor-args', 'youtube:player_client=android');
+    } else {
+      ytdlpArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     }
 
-    if (!urls || urls.length === 0) {
-      if (!res.headersSent) {
-        res.setHeader('Content-Type', 'application/json');
-        return res.status(404).json({ error: 'No media stream URLs found for this replay.' });
-      }
-      return;
+    ytdlpArgs.push('-f', formatSpec);
+
+    if (startTime || endTime) {
+      ytdlpArgs.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
     }
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-
-    let ffmpegArgs = [];
-    const httpHeaders = 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n';
 
     if (isAudioOnly) {
-      // Pick the audio source: if dual stream, urls[1] is audio; otherwise urls[0]
-      const audioUrl = (urls.length >= 2) ? urls[1] : urls[0];
-      ffmpegArgs.push(
-        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        '-headers', httpHeaders,
-        '-reconnect', '1',
-        '-reconnect_streamed', '1',
-        '-reconnect_delay_max', '5'
-      );
-      if (startTime) ffmpegArgs.push('-ss', startTime);
-      ffmpegArgs.push('-i', audioUrl);
-      if (endTime) ffmpegArgs.push('-to', endTime);
-
-      ffmpegArgs.push('-vn'); // no video
-      if (isMp3) {
-        ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '320k', '-f', 'mp3', 'pipe:1');
-      } else {
-        ffmpegArgs.push('-c:a', 'aac', '-b:a', '256k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-      }
-    } else if (urls.length >= 2) {
-      // Dual stream (Video + Audio) with optional trim
-      ffmpegArgs.push(
-        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        '-headers', httpHeaders,
-        '-reconnect', '1',
-        '-reconnect_streamed', '1',
-        '-reconnect_delay_max', '5'
-      );
-      if (startTime) ffmpegArgs.push('-ss', startTime);
-      ffmpegArgs.push('-i', urls[0]);
-
-      ffmpegArgs.push(
-        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        '-headers', httpHeaders,
-        '-reconnect', '1',
-        '-reconnect_streamed', '1',
-        '-reconnect_delay_max', '5'
-      );
-      if (startTime) ffmpegArgs.push('-ss', startTime);
-      ffmpegArgs.push('-i', urls[1]);
-
-      if (endTime) ffmpegArgs.push('-to', endTime);
-
-      ffmpegArgs.push(
-        '-map', '0:v:0',
-        '-map', '1:a:0',
-        '-c:v', 'copy',
-        '-c:a', 'aac',
-        '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
-        '-f', 'mp4',
-        'pipe:1'
-      );
-    } else {
-      // Single combined stream with optional trim
-      ffmpegArgs.push(
-        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        '-headers', httpHeaders,
-        '-reconnect', '1',
-        '-reconnect_streamed', '1',
-        '-reconnect_delay_max', '5'
-      );
-      if (startTime) ffmpegArgs.push('-ss', startTime);
-      ffmpegArgs.push('-i', urls[0]);
-      if (endTime) ffmpegArgs.push('-to', endTime);
-
-      ffmpegArgs.push(
-        '-c', 'copy',
-        '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
-        '-f', 'mp4',
-        'pipe:1'
-      );
+      ytdlpArgs.push('-x');
+      if (isMp3) ytdlpArgs.push('--audio-format', 'mp3');
     }
 
-    console.log('[DirectReplay] Spawning FFmpeg with args:', ffmpegArgs.join(' '));
+    ytdlpArgs.push('-o', '-');
+    ytdlpArgs.push(url);
+
     const ffmpegDir = config.ffmpegPath ? path.dirname(config.ffmpegPath) : '/opt/homebrew/bin';
-    childFfmpeg = spawn(config.ffmpegPath, ffmpegArgs, {
+    childProc = spawn(config.ytdlpPath, ytdlpArgs, {
       env: {
         ...process.env,
         PATH: `${ffmpegDir}:${process.env.PATH || ''}`
       }
     });
-    childFfmpeg.stdout.pipe(res);
 
-    childFfmpeg.stderr.on('data', (d) => {
-      console.log('[DirectReplay FFmpeg stderr]:', d.toString());
+    let headersSent = false;
+    let errBuf = '';
+
+    childProc.stdout.on('data', (chunk) => {
+      if (!headersSent) {
+        headersSent = true;
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
+      }
+      res.write(chunk);
     });
-    childFfmpeg.on('error', (err) => {
-      console.error('[DirectReplay FFmpeg error]:', err);
+
+    childProc.stderr.on('data', (d) => {
+      errBuf += d.toString();
     });
-    childFfmpeg.on('close', (code) => {
-      console.log(`[DirectReplay FFmpeg closed with code ${code}]`);
+
+    childProc.on('error', (err) => {
+      console.error('[StreamService Direct] childProc error:', err);
+      if (!headersSent && !res.headersSent) {
+        headersSent = true;
+        res.setHeader('Content-Type', 'application/json');
+        return res.status(502).json({ error: 'Stream engine error: ' + err.message });
+      }
+    });
+
+    childProc.on('close', (code) => {
+      if (!headersSent && !res.headersSent) {
+        headersSent = true;
+        res.setHeader('Content-Type', 'application/json');
+        const isBotCheck = errBuf.includes('bot') || errBuf.includes('Sign in');
+        const userMsg = isBotCheck
+          ? 'YouTube Cloud Bot Check: YouTube is requiring session verification for this server IP. Please add YOUTUBE_COOKIES in Render Environment variables to download YouTube videos.'
+          : 'Stream extraction error: ' + (errBuf.trim() || `Process exited with code ${code}`);
+        return res.status(502).json({ error: userMsg });
+      }
+      res.end();
     });
   }
 
