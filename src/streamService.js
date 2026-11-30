@@ -49,7 +49,7 @@ class StreamService {
       if (config.cookiesPath) args.push('--cookies', config.cookiesPath);
       args.push('--extractor-args', 'youtube:player_client=android');
     } else {
-      args.push('--impersonate', 'chrome');
+      args.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     }
 
     // Comprehensive format selection ensuring audio is NEVER dropped:
@@ -268,7 +268,7 @@ class StreamService {
           if (config.cookiesPath) procArgs.push('--cookies', config.cookiesPath);
           procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=android');
         } else {
-          procArgs.push('--impersonate', 'chrome');
+          procArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
         }
         procArgs.push('-f', formatSpec);
         procArgs.push('-g', url);

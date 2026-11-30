@@ -23,7 +23,7 @@ class TwitterAdapter extends BaseAdapter {
       const args = [
         '--dump-json',
         '--no-warnings',
-        '--impersonate', 'chrome',
+        '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
         url
       ];
 
