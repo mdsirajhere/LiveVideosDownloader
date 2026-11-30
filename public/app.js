@@ -550,7 +550,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return url;
   }
 
-  function triggerDirectDownload() {
+  async function triggerDirectDownload() {
     const downloadUrl = buildDirectDownloadUrl();
     if (!downloadUrl || !currentMetadata) return;
 
@@ -560,6 +560,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const is4K = formatSelect.value === '2160p' || optText.includes('4K') || optText.includes('2160');
     const isAudio = currentMode === 'audio';
 
+    downloadBtn.disabled = true;
+    const origBtnText = downloadBtnText.textContent;
+    downloadBtnText.textContent = 'Connecting stream...';
+
     if (feedbackTitle && feedbackBody) {
       if (is4K) {
         feedbackTitle.textContent = 'Preparing 4K Download...';
@@ -568,8 +572,8 @@ document.addEventListener('DOMContentLoaded', () => {
         feedbackTitle.textContent = 'Extracting audio track...';
         feedbackBody.textContent = 'Converting and streaming synchronized audio directly to your browser download manager.';
       } else {
-        feedbackTitle.textContent = 'Starting download in your browser...';
-        feedbackBody.textContent = 'Your file is streaming directly to your browser\'s download manager with full sound.';
+        feedbackTitle.textContent = 'Connecting to media engine...';
+        feedbackBody.textContent = 'Verifying audio/video streams and connecting to media server...';
       }
     }
 
@@ -580,12 +584,58 @@ document.addEventListener('DOMContentLoaded', () => {
     const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.setAttribute('download', filename);
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    try {
+      // Pre-check stream: prevent saving 502 JSON error pages as unplayable mp4 files
+      const preCheck = await fetch(downloadUrl, {
+        headers: { 'Range': 'bytes=0-1024' }
+      });
+      const contentType = preCheck.headers.get('content-type') || '';
+
+      if (!preCheck.ok || contentType.includes('application/json')) {
+        let errMsg = 'The video stream could not be loaded from the upstream platform. Please try another video or stream.';
+        try {
+          const errData = await preCheck.json();
+          if (errData && errData.error) errMsg = errData.error;
+        } catch {}
+
+        downloadBtn.disabled = false;
+        downloadBtnText.textContent = origBtnText;
+
+        if (feedbackTitle && feedbackBody) {
+          feedbackTitle.textContent = '⚠️ Download Unavailable';
+          feedbackBody.innerHTML = `<span style="color:#DC2626;font-weight:600;">${errMsg}</span>`;
+        }
+        showStatus(errMsg, 'error');
+        return;
+      }
+
+      // Stream is verified! Initiate browser streaming download
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.setAttribute('download', filename);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      downloadBtn.disabled = false;
+      downloadBtnText.textContent = origBtnText;
+
+      if (feedbackTitle && feedbackBody) {
+        feedbackTitle.textContent = '✓ Download Started in Browser';
+        feedbackBody.textContent = `Saving ${filename} directly to your browser's download manager with full sound.`;
+      }
+    } catch (err) {
+      // Fallback direct click if pre-check fails due to network quirk
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.setAttribute('download', filename);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      downloadBtn.disabled = false;
+      downloadBtnText.textContent = origBtnText;
+    }
   }
 
   copyLinkBtn.addEventListener('click', () => {

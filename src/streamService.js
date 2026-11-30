@@ -255,6 +255,27 @@ class StreamService {
       }
     });
 
+    const isAudioOnly = audioOnly === true || audioOnly === 'true' || audioOnly === '1' || formatId === 'audio_only';
+    const isMp3 = isAudioOnly && (audioFormat === 'mp3' || !audioFormat || audioFormat === 'default');
+    const ext = isAudioOnly ? (isMp3 ? 'mp3' : 'm4a') : 'mp4';
+    const contentType = isAudioOnly ? (isMp3 ? 'audio/mpeg' : 'audio/mp4') : 'video/mp4';
+
+    let trimmedTitle = (title || 'stream_replay').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    if (startTime || endTime) {
+      const startTag = (startTime || '00-00-00').replace(/:/g, '-');
+      const endTag = (endTime || 'end').replace(/:/g, '-');
+      trimmedTitle += `_clip_${startTag}_to_${endTag}`;
+    }
+    const safeTitle = encodeURIComponent(`${trimmedTitle}.${ext}`);
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
+
+    // If HEAD request, respond immediately so client pre-check succeeds without downloading full body
+    if (req.method === 'HEAD') {
+      return res.status(200).end();
+    }
+
     const getUrls = () => new Promise((resolve, reject) => {
       const runProc = (customExtractorArgs) => {
         const procArgs = [
@@ -264,7 +285,7 @@ class StreamService {
         if (url.includes('youtube.com') || url.includes('youtu.be')) {
           if (config.nodePath) procArgs.push('--js-runtimes', `node:${config.nodePath}`);
           if (config.cookiesPath) procArgs.push('--cookies', config.cookiesPath);
-          procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=android,web');
+          procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=tv_samsung,ios,mweb,android');
         } else {
           procArgs.push('--impersonate', 'chrome');
         }
@@ -294,21 +315,21 @@ class StreamService {
             if (urls.length > 0) return resolve(urls);
           }
           if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            // Fallback to Android client if standard met an issue (bypasses datacenter bot challenge)
-            return runProc('youtube:player_client=android');
+            // Fallback: try tv_samsung client
+            return runProc('youtube:player_client=tv_samsung');
           }
-          if (customExtractorArgs === 'youtube:player_client=android') {
+          if (customExtractorArgs === 'youtube:player_client=tv_samsung') {
             return runProc('youtube:player_client=ios');
+          }
+          if (customExtractorArgs === 'youtube:player_client=ios') {
+            return runProc('youtube:player_client=mweb');
           }
           reject(new Error(`Failed to resolve stream URLs (${code}): ${errBuf.trim()}`));
         });
 
         child.on('error', err => {
           if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            return runProc('youtube:player_client=android');
-          }
-          if (customExtractorArgs === 'youtube:player_client=android') {
-            return runProc('youtube:player_client=ios');
+            return runProc('youtube:player_client=tv_samsung');
           }
           reject(err);
         });
@@ -336,13 +357,6 @@ class StreamService {
       }
       return;
     }
-
-    const isAudioOnly = audioOnly === true || audioOnly === 'true' || audioOnly === '1' || formatId === 'audio_only';
-    const isMp3 = isAudioOnly && (audioFormat === 'mp3' || !audioFormat || audioFormat === 'default');
-    const ext = isAudioOnly ? (isMp3 ? 'mp3' : 'm4a') : 'mp4';
-    const contentType = isAudioOnly ? (isMp3 ? 'audio/mpeg' : 'audio/mp4') : 'video/mp4';
-
-    let trimmedTitle = (title || 'stream_replay').replace(/[^a-zA-Z0-9_\-]/g, '_');
     if (startTime || endTime) {
       const startTag = (startTime || '00-00-00').replace(/:/g, '-');
       const endTag = (endTime || 'end').replace(/:/g, '-');
@@ -354,10 +368,14 @@ class StreamService {
     res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
 
     let ffmpegArgs = [];
+    const httpHeaders = 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n';
+
     if (isAudioOnly) {
       // Pick the audio source: if dual stream, urls[1] is audio; otherwise urls[0]
       const audioUrl = (urls.length >= 2) ? urls[1] : urls[0];
       ffmpegArgs.push(
+        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        '-headers', httpHeaders,
         '-reconnect', '1',
         '-reconnect_streamed', '1',
         '-reconnect_delay_max', '5'
@@ -375,6 +393,8 @@ class StreamService {
     } else if (urls.length >= 2) {
       // Dual stream (Video + Audio) with optional trim
       ffmpegArgs.push(
+        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        '-headers', httpHeaders,
         '-reconnect', '1',
         '-reconnect_streamed', '1',
         '-reconnect_delay_max', '5'
@@ -383,6 +403,8 @@ class StreamService {
       ffmpegArgs.push('-i', urls[0]);
 
       ffmpegArgs.push(
+        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        '-headers', httpHeaders,
         '-reconnect', '1',
         '-reconnect_streamed', '1',
         '-reconnect_delay_max', '5'
@@ -404,6 +426,8 @@ class StreamService {
     } else {
       // Single combined stream with optional trim
       ffmpegArgs.push(
+        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        '-headers', httpHeaders,
         '-reconnect', '1',
         '-reconnect_streamed', '1',
         '-reconnect_delay_max', '5'

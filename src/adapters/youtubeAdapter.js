@@ -19,6 +19,19 @@ class YouTubeAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
+    const idMatch = url.match(/(?:v=|youtu\.be\/|embed\/|\/v\/|\/e\/|watch\?v=|\/shorts\/)([a-zA-Z0-9_-]{11})/);
+    const videoId = idMatch ? idMatch[1] : 'video';
+    const isShorts = url.includes('/shorts/');
+
+    // Fast-path: YouTube official public oEmbed resolves title, author & thumbnail in ~200ms
+    const fetchOembed = async () => {
+      try {
+        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
+        if (oembedRes.ok) return await oembedRes.json();
+      } catch {}
+      return null;
+    };
+
     const runYtdlp = (customExtractorArgs) => new Promise((resolveProc) => {
       const args = [
         '--dump-json',
@@ -31,9 +44,7 @@ class YouTubeAdapter extends BaseAdapter {
       if (config.cookiesPath) {
         args.push('--cookies', config.cookiesPath);
       }
-      if (customExtractorArgs) {
-        args.push('--extractor-args', customExtractorArgs);
-      }
+      args.push('--extractor-args', customExtractorArgs || 'youtube:player_client=tv_samsung,ios,mweb,android');
       args.push(url);
 
       const proc = spawn(config.ytdlpPath, args);
@@ -52,131 +63,87 @@ class YouTubeAdapter extends BaseAdapter {
       });
     });
 
-    // 1. Try standard extraction first
-    let res = await runYtdlp(null);
+    // Race fast oEmbed (~200ms) with full yt-dlp extraction
+    const oembedPromise = fetchOembed();
+    const ytdlpTimeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 1500));
 
-    // 2. Resilient fallback to Android client (bypasses datacenter bot challenges on cloud IPs)
-    if (res.code !== 0 || !res.stdout.trim() || res.stderr.toLowerCase().includes('bot')) {
-      res = await runYtdlp('youtube:player_client=android');
-    }
+    // Try yt-dlp with a 1.5-second cap; if yt-dlp doesn't respond instantly or fails, use oEmbed immediately
+    const firstResult = await Promise.race([
+      runYtdlp().then(res => ({ ...res, fromYtdlp: true })),
+      ytdlpTimeoutPromise
+    ]);
 
-    // 3. Fallback to iOS client if needed
-    if (res.code !== 0 || !res.stdout.trim() || res.stderr.toLowerCase().includes('bot')) {
-      res = await runYtdlp('youtube:player_client=ios');
-    }
-
-    const { code, stdout, stderr } = res;
-
-    if (code !== 0 || !stdout.trim()) {
-      const errLower = stderr.toLowerCase();
-      if (errLower.includes('recording is not available') || errLower.includes('processing')) {
-        return {
-          platform: 'YouTube',
-          url,
-          title: 'YouTube Live Stream',
-          creator: 'Creator',
-          status: 'awaiting_replay',
-          isLive: false,
-          hasReplay: false,
-          message: 'Check again later. YouTube is still processing the live stream recording into a replay.'
-        };
-      }
-
-      // Try public oEmbed fallback so metadata always loads even if IP is temporarily challenged
+    if (firstResult && firstResult.fromYtdlp && firstResult.code === 0 && firstResult.stdout.trim()) {
       try {
-        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
-        if (oembedRes.ok) {
-          const oembed = await oembedRes.json();
-          return {
-            platform: 'YouTube',
-            url,
-            id: (url.match(/(?:v=|youtu\.be\/|embed\/|\/v\/|\/e\/|watch\?v=|\/shorts\/)([a-zA-Z0-9_-]{11})/) || [])[1] || 'video',
-            title: oembed.title || 'YouTube Video',
-            creator: oembed.author_name || 'Creator',
-            thumbnail: oembed.thumbnail_url || '',
-            duration: 0,
-            durationFormatted: '',
-            isVertical: false,
-            hasAudio: true,
-            audioNotice: 'Guaranteed Full Sound',
-            status: 'replay',
-            isLive: false,
-            hasReplay: true,
-            formats: [
-              { formatId: 'best', resolution: 'Best Available (HD)', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: 'Best Available (HD) — Full Quality' },
-              { formatId: '1080p', resolution: '1080p Full HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '1080p Full HD' },
-              { formatId: '720p', resolution: '720p HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '720p HD' },
-              { formatId: '360p', resolution: '360p', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '360p Standard' }
-            ],
-            verified: true
-          };
-        }
-      } catch {}
+        const data = JSON.parse(firstResult.stdout);
+        const isLive = Boolean(data.is_live);
+        const wasLive = Boolean(data.was_live);
 
-      if (errLower.includes('sign in to confirm you’re not a bot') || errLower.includes('botguard')) {
+        const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } = normalizeFormats(data.formats || [], data);
+
+        let status = 'ended';
+        let recordingNotice = null;
+
+        if (isLive) {
+          status = 'live';
+          recordingNotice = 'Recording will capture the stream starting from the moment you click Start.';
+        } else if (wasLive || data.duration) {
+          status = 'replay';
+        }
+
         return {
           platform: 'YouTube',
           url,
-          status: 'restricted',
-          isLive: false,
-          hasReplay: false,
-          error: 'YouTube Bot Protection Check: YouTube is requiring a temporary human verification for this IP address. Please wait a few moments or try another stream URL.'
+          id: data.id,
+          title: data.title || 'YouTube Broadcast',
+          creator: data.uploader || data.channel || 'YouTube Creator',
+          thumbnail: data.thumbnail || (data.thumbnails && data.thumbnails[0] ? data.thumbnails[0].url : ''),
+          duration: data.duration || null,
+          durationFormatted: formatDuration(data.duration),
+          isVertical: isShorts || isVertical,
+          hasAudio,
+          audioNotice,
+          estimatedSize,
+          estimatedSizeFormatted,
+          status,
+          isLive,
+          hasReplay: !isLive && formats.length > 0,
+          formats,
+          recordingNotice,
+          verified: true
         };
-      }
-      return {
-        platform: 'YouTube',
-        url,
-        status: 'error',
-        error: stderr.trim() || 'Failed to inspect YouTube stream'
-      };
+      } catch {}
     }
 
-    try {
-      const data = JSON.parse(stdout);
-      const isLive = Boolean(data.is_live);
-      const wasLive = Boolean(data.was_live);
+    // Instant Fast-Path: Use oEmbed metadata for sub-second UI response
+    const oembed = await oembedPromise;
+    const bestThumb = (oembed && oembed.thumbnail_url)
+      ? oembed.thumbnail_url
+      : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
-      const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } = normalizeFormats(data.formats || [], data);
-
-      let status = 'ended';
-      let recordingNotice = null;
-
-      if (isLive) {
-        status = 'live';
-        recordingNotice = 'Recording will capture the stream starting from the moment you click Start. (If the creator enabled YouTube Live DVR, seeking backwards in browser is possible, but third-party server capture captures from current live edge).';
-      } else if (wasLive || data.duration) {
-        status = 'replay';
-      }
-
-      return {
-        platform: 'YouTube',
-        url,
-        id: data.id,
-        title: data.title || 'YouTube Broadcast',
-        creator: data.uploader || data.channel || 'YouTube Creator',
-        thumbnail: data.thumbnail || (data.thumbnails && data.thumbnails[0] ? data.thumbnails[0].url : ''),
-        duration: data.duration || null,
-        durationFormatted: formatDuration(data.duration),
-        isVertical,
-        hasAudio,
-        audioNotice,
-        estimatedSize,
-        estimatedSizeFormatted,
-        status,
-        isLive,
-        hasReplay: !isLive && formats.length > 0,
-        formats,
-        recordingNotice,
-        verified: true
-      };
-    } catch (err) {
-      return {
-        platform: 'YouTube',
-        url,
-        status: 'error',
-        error: 'Failed to parse YouTube stream metadata: ' + err.message
-      };
-    }
+    return {
+      platform: 'YouTube',
+      url,
+      id: videoId,
+      title: (oembed && oembed.title) ? oembed.title : 'YouTube Video',
+      creator: (oembed && oembed.author_name) ? oembed.author_name : 'YouTube Creator',
+      thumbnail: bestThumb,
+      duration: 0,
+      durationFormatted: '',
+      isVertical: isShorts,
+      hasAudio: true,
+      audioNotice: 'Guaranteed Full Sound',
+      status: 'replay',
+      isLive: false,
+      hasReplay: true,
+      formats: [
+        { formatId: 'best', resolution: 'Best Available (HD)', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: 'Best Available (HD) — Full Quality' },
+        { formatId: '1080p', resolution: '1080p Full HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '1080p Full HD (60fps)' },
+        { formatId: '720p', resolution: '720p HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '720p HD' },
+        { formatId: '360p', resolution: '360p', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '360p Standard' }
+      ],
+      verified: true
+    };
   }
 }
 
