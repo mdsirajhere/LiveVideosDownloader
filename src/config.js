@@ -22,6 +22,18 @@ const config = {
   ytdlpPath: process.env.YTDLP_PATH ? path.resolve(__dirname, '../', process.env.YTDLP_PATH) : 'yt-dlp',
   ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
   nodePath: process.env.NODE_PATH || 'node',
+  cookiesPath: (() => {
+    if (process.env.YOUTUBE_COOKIES) {
+      const cPath = path.resolve(__dirname, '../downloads/youtube_cookies.txt');
+      try {
+        fs.mkdirSync(path.dirname(cPath), { recursive: true });
+        fs.writeFileSync(cPath, process.env.YOUTUBE_COOKIES, 'utf8');
+        return cPath;
+      } catch {}
+    }
+    const defaultCookies = path.resolve(__dirname, '../cookies.txt');
+    return fs.existsSync(defaultCookies) ? defaultCookies : null;
+  })(),
   allowLocalMockTests: process.env.ALLOW_LOCAL_MOCK_TESTS === 'true',
   contactEmail: process.env.CONTACT_EMAIL || 'mdserajalam1080@gmail.com',
   instagramHandle: process.env.INSTAGRAM_HANDLE || 'mdsirajhere',

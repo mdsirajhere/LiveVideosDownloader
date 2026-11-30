@@ -263,6 +263,7 @@ class StreamService {
         ];
         if (url.includes('youtube.com') || url.includes('youtu.be')) {
           if (config.nodePath) procArgs.push('--js-runtimes', `node:${config.nodePath}`);
+          if (config.cookiesPath) procArgs.push('--cookies', config.cookiesPath);
           procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=android,web');
         } else {
           procArgs.push('--impersonate', 'chrome');

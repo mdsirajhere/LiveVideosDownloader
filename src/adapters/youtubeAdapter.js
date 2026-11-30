@@ -28,6 +28,9 @@ class YouTubeAdapter extends BaseAdapter {
       if (config.nodePath) {
         args.push('--js-runtimes', `node:${config.nodePath}`);
       }
+      if (config.cookiesPath) {
+        args.push('--cookies', config.cookiesPath);
+      }
       if (customExtractorArgs) {
         args.push('--extractor-args', customExtractorArgs);
       }
