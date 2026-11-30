@@ -357,15 +357,6 @@ class StreamService {
       }
       return;
     }
-    if (startTime || endTime) {
-      const startTag = (startTime || '00-00-00').replace(/:/g, '-');
-      const endTag = (endTime || 'end').replace(/:/g, '-');
-      trimmedTitle += `_clip_${startTag}_to_${endTag}`;
-    }
-    const safeTitle = encodeURIComponent(`${trimmedTitle}.${ext}`);
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
 
     let ffmpegArgs = [];
     const httpHeaders = 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n';
