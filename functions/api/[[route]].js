@@ -54,9 +54,21 @@ export async function onRequest(context) {
   if (backendUrl) {
     const targetUrl = new URL(`${backendUrl}/api/${route}${url.search}`);
     
-    const newHeaders = new Headers(request.headers);
+    // Clean headers for proxying: strip incoming browser Host and Cloudflare internal headers
+    const newHeaders = new Headers();
+    const allowedHeaders = ['content-type', 'accept', 'range', 'cache-control'];
+    for (const [key, value] of request.headers.entries()) {
+      if (allowedHeaders.includes(key.toLowerCase())) {
+        newHeaders.set(key, value);
+      }
+    }
+    newHeaders.set('Host', targetUrl.host);
+    newHeaders.set('User-Agent', 'LiveVideoDownloader-Edge/2.0');
     newHeaders.set('X-Forwarded-Host', url.host);
     newHeaders.set('X-Forwarded-Proto', url.protocol.replace(':', ''));
+    if (request.headers.get('cf-connecting-ip')) {
+      newHeaders.set('X-Forwarded-For', request.headers.get('cf-connecting-ip'));
+    }
 
     try {
       const response = await fetch(targetUrl.toString(), {
@@ -65,6 +77,21 @@ export async function onRequest(context) {
         body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
         redirect: 'follow'
       });
+
+      // If backend returns an HTML error (e.g. Render waking up 502/503), convert to clean JSON
+      const respContentType = response.headers.get('content-type') || '';
+      if (!response.ok && respContentType.includes('text/html')) {
+        return new Response(JSON.stringify({
+          status: 'error',
+          error: 'Backend engine is currently waking up or temporarily unavailable. Please retry in 10-20 seconds.'
+        }), {
+          status: response.status,
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*'
+          }
+        });
+      }
 
       // Stream the response directly to client (supports on-the-fly chunked video streaming)
       const respHeaders = new Headers(response.headers);
@@ -77,10 +104,14 @@ export async function onRequest(context) {
       });
     } catch (err) {
       return new Response(JSON.stringify({
+        status: 'error',
         error: 'Failed to connect to Live Video Downloader video backend: ' + err.message
       }), {
         status: 502,
-        headers: { 'Content-Type': 'application/json' }
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*'
+        }
       });
     }
   }

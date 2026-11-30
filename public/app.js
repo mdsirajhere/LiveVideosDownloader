@@ -134,7 +134,19 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({ url })
       });
 
-      const data = await res.json();
+      let data;
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        data = await res.json();
+      } else {
+        const rawText = await res.text();
+        data = {
+          status: 'error',
+          error: res.status === 502 || res.status === 503
+            ? 'Backend engine is currently waking up. Please wait 10 seconds and click "Get video" again.'
+            : 'Server communication error (' + res.status + '): ' + (rawText.slice(0, 100) || res.statusText)
+        };
+      }
       resetInspectButton();
 
       if (!res.ok || data.status === 'error') {
