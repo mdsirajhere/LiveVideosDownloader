@@ -5,38 +5,18 @@ const config = require('./config');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
-    return 'bestvideo+bestaudio/best';
+    return 'bestvideo+bestaudio/best[ext=mp4]/best/b/18';
   }
   if (formatId === 'audio_only' || formatId === '234' || formatId === '251' || formatId === '140') {
-    return 'bestaudio/best';
+    return 'bestaudio/best/18';
   }
   const standardHeights = [144, 240, 360, 480, 720, 1080, 1440, 2160];
   const resMatch = formatId.match(/^(\d+)p$/i) || (standardHeights.includes(parseInt(formatId, 10)) ? [formatId, formatId] : null);
   if (resMatch) {
     const tier = parseInt(resMatch[1], 10);
-    if (tier >= 2160) {
-      // 4K (horizontal 3840x2160 or vertical 2160x3840)
-      return 'bestvideo[height>=2000]+bestaudio/bestvideo[width>=2000]+bestaudio/bestvideo[height>=2000]/bestvideo[width>=2000]/best[height>=2000]/best';
-    } else if (tier >= 1440) {
-      // 1440p QHD
-      return 'bestvideo[height>=1400][height<=1440]+bestaudio/bestvideo[width>=1400][width<=1440]+bestaudio/bestvideo[height>=1400]/best';
-    } else if (tier >= 1080) {
-      // 1080p Full HD
-      return 'bestvideo[height>=1000][height<=1080]+bestaudio/bestvideo[width>=1000][width<=1080]+bestaudio/bestvideo[height>=1000]/best';
-    } else if (tier >= 720) {
-      // 720p HD
-      return 'bestvideo[height>=700][height<=720]+bestaudio/bestvideo[width>=700][width<=720]+bestaudio/bestvideo[height>=700]/best';
-    } else if (tier >= 480) {
-      return 'bestvideo[height>=450][height<=480]+bestaudio/bestvideo[width>=450][width<=480]+bestaudio/bestvideo[height>=450]/best';
-    } else if (tier >= 360) {
-      return 'bestvideo[height>=340][height<=360]+bestaudio/bestvideo[width>=340][width<=360]+bestaudio/bestvideo[height>=340]/best';
-    } else if (tier >= 240) {
-      return 'bestvideo[height>=220][height<=240]+bestaudio/bestvideo[height>=220]/best';
-    } else {
-      return 'bestvideo[height<=180]+bestaudio/bestvideo[height<=180]/best';
-    }
+    return `bestvideo[height<=${tier}]+bestaudio/best[height<=${tier}]/best[ext=mp4]/best/b/18`;
   }
-  return `${formatId}+bestaudio/${formatId}/bestvideo+bestaudio/best`;
+  return `${formatId}+bestaudio/${formatId}/bestvideo+bestaudio/best[ext=mp4]/best/b/18`;
 }
 
 class StreamService {
@@ -285,7 +265,7 @@ class StreamService {
         if (url.includes('youtube.com') || url.includes('youtu.be')) {
           if (config.nodePath) procArgs.push('--js-runtimes', `node:${config.nodePath}`);
           if (config.cookiesPath) procArgs.push('--cookies', config.cookiesPath);
-          procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=tv_samsung,ios,mweb,android');
+          procArgs.push('--extractor-args', customExtractorArgs || 'youtube:player_client=android');
         } else {
           procArgs.push('--impersonate', 'chrome');
         }
@@ -315,14 +295,14 @@ class StreamService {
             if (urls.length > 0) return resolve(urls);
           }
           if (customExtractorArgs === null && (url.includes('youtube.com') || url.includes('youtu.be'))) {
-            // Fallback: try tv_samsung client
+            // Fallback: try android client explicitly
+            return runProc('youtube:player_client=android');
+          }
+          if (customExtractorArgs === 'youtube:player_client=android') {
             return runProc('youtube:player_client=tv_samsung');
           }
           if (customExtractorArgs === 'youtube:player_client=tv_samsung') {
             return runProc('youtube:player_client=ios');
-          }
-          if (customExtractorArgs === 'youtube:player_client=ios') {
-            return runProc('youtube:player_client=mweb');
           }
           reject(new Error(`Failed to resolve stream URLs (${code}): ${errBuf.trim()}`));
         });
