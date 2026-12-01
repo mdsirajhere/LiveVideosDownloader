@@ -585,7 +585,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
     // If the Live Video Downloader Companion Extension is installed, use the visitor's own browser session for YouTube
-    if (window.__LVD_EXTENSION__ && /(?:youtube\.com|youtu\.be)/i.test(currentMetadata.url)) {
+    const hasExtension = document.documentElement.getAttribute('data-lvd-ext') === '1' || window.__LVD_EXTENSION__;
+    if (hasExtension && /(?:youtube\.com|youtu\.be)/i.test(currentMetadata.url)) {
       try {
         const extResult = await new Promise((resolveExt) => {
           const requestId = 'lvd_' + Date.now() + '_' + Math.random().toString(36).slice(2);
