@@ -43,7 +43,6 @@ ENV NODE_ENV=production \
     PATH="/opt/venv/bin:${PATH}" \
     YTDLP_PATH=/opt/venv/bin/yt-dlp \
     FFMPEG_PATH=/usr/bin/ffmpeg \
-    NODE_PATH=/usr/local/bin/node \
     YT_DLP_POT_PROVIDER_URL=http://127.0.0.1:4416 \
     MAX_CONCURRENT_JOBS=5 \
     MAX_RECORDING_SECONDS=7200 \

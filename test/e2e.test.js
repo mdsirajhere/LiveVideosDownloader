@@ -256,6 +256,8 @@ async function runTests() {
       await sleep(1000);
       const poll = await request(`/api/jobs/${ytJobId}`);
       if (poll.json.progress && poll.json.progress.sizeBytes > 50000) {
+        // Byte count alone can represent less than two seconds of a high-bitrate stream.
+        await sleep(4000);
         break;
       }
     }
@@ -318,7 +320,14 @@ async function runTests() {
 
     // 7. Test Immediate Browser Streaming Download for Ended Livestreams
     console.log('[Test 7] Testing Immediate Browser Streaming Download (/api/stream-download)...');
-    const replayStreamUrl = `${baseUrl}/api/stream-download?url=${encodeURIComponent('https://www.youtube.com/live/izXcd-bU72k')}&formatId=18&title=GTA_Ended_Stream`;
+    const replayParams = new URLSearchParams({
+      url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+      formatId: '360p',
+      title: 'Big_Buck_Bunny',
+      startTime: '00:00:05',
+      endTime: '00:00:10'
+    });
+    const replayStreamUrl = `${baseUrl}/api/stream-download?${replayParams}`;
     
     const streamDownloadResult = await new Promise((resolve, reject) => {
       const parsedUrl = new URL(replayStreamUrl);
@@ -352,7 +361,9 @@ async function runTests() {
             reject(e);
           }
         });
+        res.on('end', () => reject(new Error(`Expected at least 64 KiB of video but received HTTP ${res.statusCode} (${receivedBytes} bytes)`)));
       });
+      req.setTimeout(30000, () => req.destroy(new Error('Replay download timed out')));
       req.on('error', (err) => {
         if (err.code === 'ECONNRESET') return; // Expected on req.destroy()
         reject(err);
@@ -361,10 +372,10 @@ async function runTests() {
 
     assert.strictEqual(streamDownloadResult.statusCode, 200, 'Direct streaming must return HTTP 200');
     assert.strictEqual(streamDownloadResult.headers['content-type'], 'video/mp4', 'Direct stream must be video/mp4');
-    assert.match(streamDownloadResult.headers['content-disposition'], /attachment; filename="GTA_Ended_Stream.mp4"/);
+    assert.match(streamDownloadResult.headers['content-disposition'], /attachment; filename="Big_Buck_Bunny_clip_00-00-05_to_00-00-10\.mp4"/);
     assert.ok(streamDownloadResult.bytes > 65536, 'Direct stream must deliver stream chunks immediately without waiting for server file completion');
     console.log(`  ✓ Immediate stream download verified: received ${streamDownloadResult.bytes} bytes directly via HTTP chunking.`);
-    console.log('  ✓ Verified Content-Disposition: attachment; filename="GTA_Ended_Stream.mp4"');
+    console.log('  ✓ Verified attachment filename and MP4 content type.');
 
     console.log('\n======================================================');
     console.log(' ALL AUDIO FIX & DOWNLOAD TESTS PASSED (100%)');

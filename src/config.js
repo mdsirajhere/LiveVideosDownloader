@@ -21,7 +21,7 @@ const config = {
   downloadTokenExpiryMinutes: parseInt(process.env.DOWNLOAD_TOKEN_EXPIRY_MINUTES || '60', 10),
   ytdlpPath: process.env.YTDLP_PATH ? path.resolve(__dirname, '../', process.env.YTDLP_PATH) : 'yt-dlp',
   ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
-  nodePath: process.env.NODE_PATH || 'node',
+  nodePath: process.env.YTDLP_NODE_PATH || process.execPath,
   proxyUrl: process.env.PROXY_URL || null,
   cookiesPath: (() => {
     if (process.env.YOUTUBE_COOKIES) {

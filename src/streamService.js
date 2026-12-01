@@ -2,7 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { resolveYouTubeViaInvidious } = require('./youtubeFallback');
+const { isYouTubeUrl, youtubeArgs } = require('./youtube');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -18,6 +18,16 @@ function buildFormatSpec(formatId) {
     return `bestvideo[height<=${tier}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=${tier}]+bestaudio/best[height<=${tier}]/best[ext=mp4]/best/b/18`;
   }
   return `${formatId}+bestaudio/${formatId}/bestvideo+bestaudio/best[ext=mp4]/best/b/18`;
+}
+
+function formatArgs(formatId, { isYouTube, audioOnly }) {
+  if (audioOnly) return ['-f', 'bestaudio/best'];
+  const tier = /^(\d+)p$/i.exec(formatId || '');
+  if (isYouTube && (tier || !formatId || formatId === 'best')) {
+    const resolution = tier ? `res:${tier[1]}` : 'res';
+    return ['-f', 'bv*+ba/b', '-S', `${resolution},vcodec:h264,acodec:aac`];
+  }
+  return ['-f', buildFormatSpec(formatId)];
 }
 
 class StreamService {
@@ -45,24 +55,18 @@ class StreamService {
       '--newline'
     ];
 
-    if (url.includes('youtube.com') || url.includes('youtu.be')) {
-      if (config.nodePath) args.push('--js-runtimes', `node:${config.nodePath}`);
-      if (config.cookiesPath) {
-        args.push('--cookies', config.cookiesPath);
-        args.push('--extractor-args', 'youtube:player_client=web,mweb,tv');
-      } else {
-        args.push('--extractor-args', 'youtube:player_client=mweb,tv,android');
-      }
+    const isYouTube = isYouTubeUrl(url);
+    if (isYouTube) {
+      args.push(...youtubeArgs());
     } else {
       args.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     }
 
     // Comprehensive format selection ensuring audio is NEVER dropped:
-    const formatSpec = buildFormatSpec(formatId);
-    args.push('-f', formatSpec);
+    args.push(...(isLive ? ['-f', buildFormatSpec(formatId)] : formatArgs(formatId, { isYouTube, audioOnly })));
 
-    if (config.ffmpegPath) {
-      args.push('--ffmpeg-location', path.dirname(config.ffmpegPath));
+    if (path.isAbsolute(config.ffmpegPath)) {
+      args.push('--ffmpeg-location', config.ffmpegPath);
     }
 
     if (isLive) {
@@ -230,271 +234,67 @@ class StreamService {
    * Pipes media on-the-fly directly to Express HTTP response without saving to server disk.
    */
   static async streamDirectReplay({ url, formatId, title, startTime, endTime, audioOnly, audioFormat, res, req }) {
-    const formatSpec = buildFormatSpec(formatId);
     const isAudioOnly = audioOnly === true || audioOnly === 'true' || audioOnly === '1' || formatId === 'audio_only';
     const isMp3 = isAudioOnly && (audioFormat === 'mp3' || !audioFormat || audioFormat === 'default');
     const ext = isAudioOnly ? (isMp3 ? 'mp3' : 'm4a') : 'mp4';
     const contentType = isAudioOnly ? (isMp3 ? 'audio/mpeg' : 'audio/mp4') : 'video/mp4';
+    const clipSuffix = startTime || endTime
+      ? `_clip_${(startTime || '00:00:00').replace(/:/g, '-')}_to_${(endTime || 'end').replace(/:/g, '-')}`
+      : '';
+    const filename = `${(title || 'stream_replay').replace(/[^a-zA-Z0-9_-]/g, '_')}${clipSuffix}.${ext}`;
 
-    let trimmedTitle = (title || 'stream_replay').replace(/[^a-zA-Z0-9_\-]/g, '_');
-    if (startTime || endTime) {
-      const startTag = (startTime || '00-00-00').replace(/:/g, '-');
-      const endTag = (endTime || 'end').replace(/:/g, '-');
-      trimmedTitle += `_clip_${startTag}_to_${endTag}`;
-    }
-    const safeTitle = encodeURIComponent(`${trimmedTitle}.${ext}`);
-
-    // If HEAD request, respond immediately so client pre-check succeeds without downloading full body
+    const setDownloadHeaders = () => {
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.type(contentType);
+      res.setHeader('Cache-Control', 'no-store');
+    };
     if (req.method === 'HEAD') {
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-      return res.status(200).end();
+      setDownloadHeaders();
+      return res.end();
     }
 
-    let activeYtdlp = null;
-    let activeFfmpeg = null;
-    let clientClosed = false;
+    const isYouTube = isYouTubeUrl(url);
+    const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
+    const strategies = isYouTube
+      ? [youtubeArgs(), ...(config.cookiesPath ? [youtubeArgs(false)] : [])]
+      : [['--impersonate', 'chrome'], ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)']];
 
-    const killActive = () => {
-      if (activeYtdlp && !activeYtdlp.killed) {
-        try { activeYtdlp.kill('SIGKILL'); } catch {}
-      }
-      if (activeFfmpeg && !activeFfmpeg.killed) {
-        try { activeFfmpeg.kill('SIGKILL'); } catch {}
-      }
-    };
-
-    req.on('close', () => {
-      clientClosed = true;
-      if (!res.writableEnded) {
-        killActive();
-      }
-    });
-
-    const isYouTube = url.includes('youtube.com') || url.includes('youtu.be');
-    const ffmpegDir = config.ffmpegPath ? path.dirname(config.ffmpegPath) : '/opt/homebrew/bin';
-    const spawnEnv = {
-      ...process.env,
-      PATH: `${ffmpegDir}:${process.env.PATH || ''}`
-    };
-
-    // Helper: stream directly from Invidious proxied URLs via FFmpeg
-    const tryInvidiousStream = async () => {
-      try {
-        console.log(`[DirectReplay] Trying Invidious free relay for ${url}`);
-        const inv = await resolveYouTubeViaInvidious(url, formatId, isAudioOnly);
-        if (!inv) return false;
-        console.log(`[DirectReplay] Invidious resolved via ${inv.instance} (mode=${inv.mode})`);
-
-        return await new Promise((resolveStream) => {
-          if (clientClosed || res.headersSent || res.writableEnded) return resolveStream(false);
-          const ffmpegArgs = ['-y'];
-          const addInput = (inputUrl) => {
-            ffmpegArgs.push(
-              '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-              '-reconnect', '1',
-              '-reconnect_streamed', '1',
-              '-reconnect_delay_max', '5'
-            );
-            if (startTime) ffmpegArgs.push('-ss', startTime);
-            ffmpegArgs.push('-i', inputUrl);
-          };
-
-          if (inv.mode === 'audio') {
-            addInput(inv.audioUrl);
-            if (endTime) ffmpegArgs.push('-to', endTime);
-            ffmpegArgs.push('-vn');
-            if (isMp3) {
-              ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
-            } else {
-              ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-            }
-          } else if (inv.mode === 'dual') {
-            addInput(inv.videoUrl);
-            addInput(inv.audioUrl);
-            if (endTime) ffmpegArgs.push('-to', endTime);
-            ffmpegArgs.push('-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-          } else {
-            addInput(inv.videoUrl);
-            if (endTime) ffmpegArgs.push('-to', endTime);
-            ffmpegArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-          }
-
-          const ffmpegProc = spawn(config.ffmpegPath, ffmpegArgs, { env: spawnEnv });
-          activeFfmpeg = ffmpegProc;
-
-          let headersSent = false;
-          let errText = '';
-
-          ffmpegProc.stderr.on('data', (d) => { errText += d.toString(); });
-          ffmpegProc.stdout.on('data', (chunk) => {
-            if (clientClosed) return;
-            if (!headersSent) {
-              headersSent = true;
-              res.setHeader('Content-Type', contentType);
-              res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-            }
-            res.write(chunk);
-          });
-          ffmpegProc.on('error', () => {
-            if (!headersSent) resolveStream(false);
-          });
-          ffmpegProc.on('close', (code) => {
-            if (headersSent) {
-              if (!res.writableEnded) res.end();
-              resolveStream(true);
-            } else {
-              console.warn(`[DirectReplay] Invidious FFmpeg failed (code=${code}):`, errText.slice(0, 200));
-              resolveStream(false);
-            }
-          });
-        });
-      } catch (err) {
-        console.warn('[DirectReplay] Invidious error:', err.message);
-        return false;
-      }
-    };
-
-    if (isYouTube && !config.proxyUrl) {
-      const ok = await tryInvidiousStream();
-      if (ok || clientClosed || res.headersSent || res.writableEnded) return;
-    }
-
-    const strategies = [];
-    if (isYouTube) {
-      if (config.cookiesPath) {
-        strategies.push({ name: 'yt-cookies-web', useCookies: true, extractorArgs: 'youtube:player_client=web,mweb,tv' });
-      }
-      strategies.push({ name: 'yt-pot-mweb', useCookies: false, extractorArgs: 'youtube:player_client=mweb,android' });
+    const ffmpegArgs = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
+    if (isAudioOnly) {
+      ffmpegArgs.push('-map', '0:a:0', '-vn');
     } else {
-      // Non-YouTube: try curl_cffi browser impersonation first, then standard User-Agent fallback
-      strategies.push({ name: 'impersonate-chrome', impersonate: true });
-      strategies.push({ name: 'standard-ua', impersonate: false });
+      ffmpegArgs.push('-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'copy');
+    }
+    if (isMp3) {
+      ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '320k', '-id3v2_version', '0', '-write_xing', '0', '-f', 'mp3', 'pipe:1');
+    } else {
+      ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+        '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
     }
 
-    const runStrategy = (idx) => {
-      if (clientClosed || res.headersSent || res.writableEnded) return;
-      if (idx >= strategies.length) {
-        res.setHeader('Content-Type', 'application/json');
-        const msg = lastErr.includes('bot') || lastErr.includes('Sign in')
-          ? 'YouTube Cloud Bot Check: YouTube is requiring fresh session verification for this server IP. Please update YOUTUBE_COOKIES in Render Environment variables.'
-          : 'Stream extraction error: ' + (lastErr.trim() || 'All download strategies failed.');
-        return res.status(502).json({ error: msg });
-      }
+    let upstreamError = '';
+    for (const strategy of strategies) {
+      if (res.destroyed) return;
+      const args = [...strategy, '--no-playlist', '--no-warnings', '--socket-timeout', '8',
+        '--retries', '0', '--extractor-retries', '0', ...selectors];
+      if (!isAudioOnly) args.push('--merge-output-format', 'mkv');
+      if (isYouTube) args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
+      if (startTime || endTime) args.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
+      if (path.isAbsolute(config.ffmpegPath)) args.push('--ffmpeg-location', config.ffmpegPath);
+      args.push('-o', '-', '--', url);
 
-      const strat = strategies[idx];
-      const ytdlpArgs = [
-        '--no-playlist',
-        '--no-warnings'
-      ];
+      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, strategies.length > 1 ? 12000 : 24000);
+      upstreamError += result;
+      if (res.headersSent || res.destroyed) return;
+    }
 
-      if (isYouTube) {
-        if (config.proxyUrl) ytdlpArgs.push('--proxy', config.proxyUrl);
-        if (config.nodePath) ytdlpArgs.push('--js-runtimes', `node:${config.nodePath}`);
-        if (strat.useCookies && config.cookiesPath) ytdlpArgs.push('--cookies', config.cookiesPath);
-        if (strat.extractorArgs) ytdlpArgs.push('--extractor-args', strat.extractorArgs);
-      } else if (strat.impersonate) {
-        ytdlpArgs.push('--impersonate', 'chrome');
-      } else {
-        ytdlpArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
-      }
-
-      ytdlpArgs.push('-f', isAudioOnly ? 'bestaudio/best/18' : formatSpec);
-      if (!isAudioOnly) {
-        // mkv supports streaming merged video+audio to stdout cleanly for ffmpeg remuxing
-        ytdlpArgs.push('--merge-output-format', 'mkv');
-      }
-      if (startTime || endTime) {
-        ytdlpArgs.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
-      }
-      if (config.ffmpegPath) {
-        ytdlpArgs.push('--ffmpeg-location', path.dirname(config.ffmpegPath));
-      }
-      ytdlpArgs.push('-o', '-');
-      ytdlpArgs.push(url);
-
-      // Remux/transcode yt-dlp stdout via FFmpeg into universally playable fragmented MP4 or MP3/M4A
-      const ffmpegArgs = ['-y', '-i', 'pipe:0'];
-      if (isAudioOnly) {
-        ffmpegArgs.push('-vn');
-        if (isMp3) {
-          ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
-        } else {
-          ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-        }
-      } else {
-        ffmpegArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
-      }
-
-      console.log(`[DirectReplay] Trying strategy ${strat.name} for ${url}`);
-      const ytdlpProc = spawn(config.ytdlpPath, ytdlpArgs, { env: spawnEnv });
-      const ffmpegProc = spawn(config.ffmpegPath, ffmpegArgs, { env: spawnEnv });
-      activeYtdlp = ytdlpProc;
-      activeFfmpeg = ffmpegProc;
-
-      let headersSent = false;
-      let errBuf = '';
-      let ffmpegErr = '';
-      let advanced = false;
-
-      // Prevent hanging past Cloudflare's 30s edge timeout before first byte arrives
-      const firstByteTimer = setTimeout(() => {
-        if (!headersSent && !advanced && !clientClosed) {
-          errBuf += ' Upstream stream timeout.';
-          tryNext();
-        }
-      }, 12000);
-
-      const tryNext = () => {
-        clearTimeout(firstByteTimer);
-        if (advanced || headersSent || clientClosed || res.headersSent) return;
-        advanced = true;
-        if (errBuf.trim()) lastErr = errBuf.trim();
-        else if (ffmpegErr.trim()) lastErr = ffmpegErr.trim();
-        killActive();
-        runStrategy(idx + 1);
-      };
-
-      ytdlpProc.stdout.pipe(ffmpegProc.stdin);
-      ffmpegProc.stdin.on('error', () => {});
-      ytdlpProc.stdout.on('error', () => {});
-
-      ytdlpProc.stderr.on('data', (d) => { errBuf += d.toString(); });
-      ffmpegProc.stderr.on('data', (d) => { ffmpegErr += d.toString(); });
-
-      ffmpegProc.stdout.on('data', (chunk) => {
-        if (clientClosed) return;
-        if (!headersSent) {
-          clearTimeout(firstByteTimer);
-          headersSent = true;
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-        }
-        res.write(chunk);
-      });
-
-      ytdlpProc.on('error', (err) => {
-        errBuf += err.message;
-        tryNext();
-      });
-
-      ffmpegProc.on('error', (err) => {
-        ffmpegErr += err.message;
-        tryNext();
-      });
-
-      ffmpegProc.on('close', (code) => {
-        if (headersSent) {
-          if (!res.writableEnded) res.end();
-        } else {
-          console.warn(`[DirectReplay] Strategy ${strat.name} failed (ffmpeg code=${code}):`, errBuf.slice(0, 300));
-          tryNext();
-        }
-      });
-    };
-
-    let lastErr = '';
-    runStrategy(0);
+    if (/sign in|confirm you|403|429|bot/i.test(upstreamError)) {
+      return res.status(502).json({ error: `${isYouTube ? 'YouTube' : 'The source'} refused the media request. Try again later or use another public video.` });
+    }
+    if (upstreamError.includes('startup timeout')) {
+      return res.status(504).json({ error: 'The media took too long to start. Please try again.' });
+    }
+    return res.status(502).json({ error: 'The requested media could not be downloaded. Check the link and try again.' });
   }
 
   /**
@@ -670,6 +470,82 @@ class StreamService {
       meanVolumeDb: meanVol
     };
   }
+}
+
+
+function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout) {
+  return new Promise((resolve) => {
+    // yt-dlp can start its own FFmpeg process. Stop the whole process group when the client leaves.
+    const detached = process.platform !== 'win32';
+    const source = spawn(config.ytdlpPath, args, { detached });
+    const muxer = spawn(config.ffmpegPath, ffmpegArgs);
+    const exitCodes = new Map();
+    let pending = Buffer.alloc(0);
+    let errors = '';
+    let settled = false;
+    const timer = setTimeout(() => finish('startup timeout'), startupTimeout);
+
+    function finish(error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      res.removeListener('close', cancel);
+      if (error) {
+        if (source.pid) {
+          try {
+            if (detached) process.kill(-source.pid, 'SIGKILL');
+            else source.kill('SIGKILL');
+          } catch {}
+        }
+        muxer.kill('SIGKILL');
+        if (res.headersSent && !res.destroyed) res.destroy();
+      } else {
+        res.end();
+      }
+      resolve(error ? `${error}\n${errors}` : '');
+    }
+
+    function cancel() {
+      finish('client disconnected');
+    }
+
+    res.once('close', cancel);
+    for (const proc of [source, muxer]) {
+      proc.stderr.on('data', chunk => { errors = (errors + chunk).slice(-8192); });
+      proc.once('error', err => finish(err.message));
+      proc.once('close', code => {
+        exitCodes.set(proc, code);
+        if (code !== 0) {
+          // An upstream failure can reach the muxer before yt-dlp finishes writing its diagnostics.
+          if (proc === source || exitCodes.has(source) || res.headersSent) finish('media process failed');
+        } else if (exitCodes.size === 2) {
+          finish(exitCodes.get(muxer) === 0 && res.headersSent ? null : 'no playable media received');
+        }
+      });
+    }
+    muxer.stdin.on('error', err => {
+      if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED') finish(err.message);
+    });
+
+    function startResponse(chunk) {
+      if (settled) return;
+      pending = Buffer.concat([pending, chunk]);
+      // FFmpeg can emit an MP4 initialization header before it has received any media samples.
+      if (!isMp3 && !pending.includes('moof')) {
+        if (pending.length > 1024 * 1024) finish('no playable media received');
+        return;
+      }
+      clearTimeout(timer);
+      muxer.stdout.removeListener('data', startResponse);
+      setDownloadHeaders();
+      res.write(pending);
+      pending = null;
+      muxer.stdout.pipe(res, { end: false });
+    }
+
+    muxer.stdout.on('data', startResponse);
+    source.stdout.pipe(muxer.stdin);
+  });
 }
 
 function formatBytes(bytes) {

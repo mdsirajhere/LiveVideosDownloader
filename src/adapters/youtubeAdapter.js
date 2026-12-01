@@ -1,7 +1,11 @@
 const BaseAdapter = require('./baseAdapter');
-const { spawn } = require('child_process');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
+const { isYouTubeUrl, youtubeArgs } = require('../youtube');
+
+const execFileAsync = promisify(execFile);
 
 class YouTubeAdapter extends BaseAdapter {
   constructor() {
@@ -9,140 +13,86 @@ class YouTubeAdapter extends BaseAdapter {
   }
 
   matches(url) {
-    try {
-      const parsed = new URL(url);
-      const host = parsed.hostname.toLowerCase();
-      return host.includes('youtube.com') || host.includes('youtu.be');
-    } catch {
-      return false;
-    }
+    return isYouTubeUrl(url);
   }
 
   async inspect(url) {
-    const idMatch = url.match(/(?:v=|youtu\.be\/|embed\/|\/v\/|\/e\/|watch\?v=|\/shorts\/)([a-zA-Z0-9_-]{11})/);
-    const videoId = idMatch ? idMatch[1] : 'video';
-    const isShorts = url.includes('/shorts/');
+    const parsedUrl = new URL(url);
+    const isShorts = parsedUrl.pathname.startsWith('/shorts/');
+    const metadata = { platform: 'YouTube', url };
 
-    // Fast-path: YouTube official public oEmbed resolves title, author & thumbnail in ~200ms
-    const fetchOembed = async () => {
-      try {
-        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
-        if (oembedRes.ok) return await oembedRes.json();
-      } catch {}
-      return null;
-    };
+    try {
+      const { stdout } = await execFileAsync(config.ytdlpPath, [
+        ...youtubeArgs(), '--dump-json', '--no-playlist', '--no-warnings',
+        '--socket-timeout', '8', '--retries', '0', '--extractor-retries', '0', '--', url
+      ], { timeout: 16000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+      const data = JSON.parse(stdout);
+      const mediaFormats = (data.formats || []).filter(format =>
+        format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'
+      );
+      if (mediaFormats.length === 0) throw new Error('No media formats returned');
 
-    const runYtdlp = (customExtractorArgs) => new Promise((resolveProc) => {
-      const args = [
-        '--dump-json',
-        '--no-playlist',
-        '--no-warnings'
-      ];
-      if (config.nodePath) {
-        args.push('--js-runtimes', `node:${config.nodePath}`);
-      }
-      if (config.cookiesPath) {
-        args.push('--cookies', config.cookiesPath);
-      }
-      args.push('--extractor-args', customExtractorArgs || 'youtube:player_client=tv_samsung,ios,mweb,android');
-      args.push(url);
+      const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
+        normalizeFormats(mediaFormats, data);
+      const isLive = Boolean(data.is_live);
 
-      const proc = spawn(config.ytdlpPath, args);
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr.on('data', (d) => { stderr += d.toString(); });
-
-      proc.on('close', (code) => {
-        resolveProc({ code, stdout, stderr });
-      });
-
-      proc.on('error', (err) => {
-        resolveProc({ code: 1, stdout: '', stderr: err.message });
-      });
-    });
-
-    // Race fast oEmbed (~200ms) with full yt-dlp extraction
-    const oembedPromise = fetchOembed();
-    const ytdlpTimeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 1500));
-
-    // Try yt-dlp with a 1.5-second cap; if yt-dlp doesn't respond instantly or fails, use oEmbed immediately
-    const firstResult = await Promise.race([
-      runYtdlp().then(res => ({ ...res, fromYtdlp: true })),
-      ytdlpTimeoutPromise
-    ]);
-
-    if (firstResult && firstResult.fromYtdlp && firstResult.code === 0 && firstResult.stdout.trim()) {
-      try {
-        const data = JSON.parse(firstResult.stdout);
-        const isLive = Boolean(data.is_live);
-        const wasLive = Boolean(data.was_live);
-
-        const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } = normalizeFormats(data.formats || [], data);
-
-        let status = 'ended';
-        let recordingNotice = null;
-
-        if (isLive) {
-          status = 'live';
-          recordingNotice = 'Recording will capture the stream starting from the moment you click Start.';
-        } else if (wasLive || data.duration) {
-          status = 'replay';
-        }
-
+      return {
+        ...metadata,
+        id: data.id,
+        title: data.title || 'YouTube Broadcast',
+        creator: data.uploader || data.channel || 'YouTube Creator',
+        thumbnail: data.thumbnail || data.thumbnails?.[0]?.url || '',
+        duration: data.duration || null,
+        durationFormatted: formatDuration(data.duration),
+        isVertical: isShorts || isVertical,
+        hasAudio,
+        audioNotice,
+        estimatedSize,
+        estimatedSizeFormatted,
+        status: isLive ? 'live' : 'replay',
+        isLive,
+        hasReplay: !isLive,
+        formats,
+        recordingNotice: isLive ? 'Recording starts from the current point in the live broadcast.' : null,
+        verified: true
+      };
+    } catch (err) {
+      const message = err.stderr || err.message;
+      if (/video is unavailable|private video|has been removed|unsupported url/i.test(message)) {
         return {
-          platform: 'YouTube',
-          url,
-          id: data.id,
-          title: data.title || 'YouTube Broadcast',
-          creator: data.uploader || data.channel || 'YouTube Creator',
-          thumbnail: data.thumbnail || (data.thumbnails && data.thumbnails[0] ? data.thumbnails[0].url : ''),
-          duration: data.duration || null,
-          durationFormatted: formatDuration(data.duration),
-          isVertical: isShorts || isVertical,
-          hasAudio,
-          audioNotice,
-          estimatedSize,
-          estimatedSizeFormatted,
-          status,
-          isLive,
-          hasReplay: !isLive && formats.length > 0,
-          formats,
-          recordingNotice,
-          verified: true
+          ...metadata,
+          status: 'restricted',
+          verified: false,
+          error: 'This YouTube video is unavailable. Check that the link opens a public video.'
         };
-      } catch {}
+      }
     }
 
-    // Instant Fast-Path: Use oEmbed metadata for sub-second UI response
-    const oembed = await oembedPromise;
-    const bestThumb = (oembed && oembed.thumbnail_url)
-      ? oembed.thumbnail_url
-      : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    // oEmbed confirms the title and thumbnail but does not return downloadable formats.
+    try {
+      const oembed = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`, {
+        signal: AbortSignal.timeout(3000)
+      });
+      if (oembed.ok) {
+        const data = await oembed.json();
+        return {
+          ...metadata,
+          title: data.title,
+          creator: data.author_name,
+          thumbnail: data.thumbnail_url,
+          isVertical: isShorts,
+          status: 'unverified',
+          verified: false,
+          formats: [{ formatId: 'best', resolution: 'Best available', ext: 'mp4', label: 'Best available (MP4)' }]
+        };
+      }
+    } catch {}
 
     return {
-      platform: 'YouTube',
-      url,
-      id: videoId,
-      title: (oembed && oembed.title) ? oembed.title : 'YouTube Video',
-      creator: (oembed && oembed.author_name) ? oembed.author_name : 'YouTube Creator',
-      thumbnail: bestThumb,
-      duration: 0,
-      durationFormatted: '',
-      isVertical: isShorts,
-      hasAudio: true,
-      audioNotice: 'Guaranteed Full Sound',
-      status: 'replay',
-      isLive: false,
-      hasReplay: true,
-      formats: [
-        { formatId: 'best', resolution: 'Best Available (HD)', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: 'Best Available (HD) — Full Quality' },
-        { formatId: '1080p', resolution: '1080p Full HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '1080p Full HD (60fps)' },
-        { formatId: '720p', resolution: '720p HD', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '720p HD' },
-        { formatId: '360p', resolution: '360p', ext: 'mp4', hasAudio: true, hasVideo: true, audioStatus: 'included', label: '360p Standard' }
-      ],
-      verified: true
+      ...metadata,
+      status: 'restricted',
+      verified: false,
+      error: 'Could not verify this YouTube video. Check that it is public and try again.'
     };
   }
 }

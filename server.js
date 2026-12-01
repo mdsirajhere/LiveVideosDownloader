@@ -141,12 +141,20 @@ app.get('/api/stream-download', async (req, res) => {
 
   const validation = validateStreamUrl(url);
   if (!validation.valid) {
-    return res.status(400).send(validation.reason || 'Invalid stream URL');
+    return res.status(400).json({ error: validation.reason || 'Invalid stream URL' });
+  }
+
+  if ([formatId, title, startTime, endTime, audioOnly, audioFormat].some(value => value !== undefined && typeof value !== 'string')) {
+    return res.status(400).json({ error: 'Download parameters must each have a single value.' });
+  }
+  const timestamp = /^(?:\d+:){0,2}\d+(?:\.\d+)?$/;
+  if ([startTime, endTime].some(value => value && !timestamp.test(value))) {
+    return res.status(400).json({ error: 'Enter clip times in hours, minutes, and seconds.' });
   }
 
   const adapter = getAdapterForUrl(validation.sanitizedUrl);
   if (!adapter) {
-    return res.status(400).send('Unsupported platform or URL format.');
+    return res.status(400).json({ error: 'Unsupported platform or URL format.' });
   }
 
   try {
@@ -162,9 +170,11 @@ app.get('/api/stream-download', async (req, res) => {
       req
     });
   } catch (err) {
-    if (!res.headersSent) {
-      return res.status(500).send('Failed to stream replay: ' + err.message);
+    console.error('[DirectReplay]', err.message);
+    if (!res.headersSent && !res.destroyed) {
+      return res.status(500).json({ error: 'Could not start the download. Please try again.' });
     }
+    if (!res.destroyed) res.destroy();
   }
 });
 

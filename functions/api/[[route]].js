@@ -78,12 +78,11 @@ export async function onRequest(context) {
         redirect: 'follow'
       });
 
-      // If backend returns an HTML error (e.g. Render waking up 502/503), convert to clean JSON
       const respContentType = response.headers.get('content-type') || '';
-      if (!response.ok && respContentType.includes('text/html')) {
+      if ([502, 503, 504].includes(response.status) && !respContentType.includes('application/json')) {
         return new Response(JSON.stringify({
           status: 'error',
-          error: 'Backend engine is currently waking up or temporarily unavailable. Please retry in 10-20 seconds.'
+          error: 'The video backend is temporarily unavailable. Please try again shortly.'
         }), {
           status: response.status,
           headers: {

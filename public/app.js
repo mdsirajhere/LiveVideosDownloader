@@ -125,7 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
     inspectBtn.disabled = true;
     inspectSpinner.classList.remove('hidden');
     inspectBtnText.textContent = 'Getting...';
-    showStatus('<span class="spinner" aria-hidden="true"></span> Fetching video details from YouTube...', 'loading');
+    showStatus('Fetching video details...', 'loading');
 
     try {
       const res = await fetch('/api/inspect', {
@@ -156,11 +156,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (data.status === 'unsupported') {
-        let msg = data.error || data.reason || 'This platform requires the official app and does not permit third-party downloading.';
-        if (data.officialAppUrl) {
-          msg += ` <a href="${data.officialAppUrl}" target="_blank" rel="noopener" style="color:inherit; text-decoration:underline; font-weight:600; margin-left:6px;">Open official page</a>`;
-        }
-        showStatus(msg, 'warning');
+        const msg = data.error || data.reason || 'This platform requires the official app and does not permit third-party downloading.';
+        showStatus(msg, 'warning', data.officialAppUrl);
         return;
       }
 
@@ -206,10 +203,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Duration Overlay
     const durStr = data.durationFormatted || (data.duration ? formatDuration(data.duration) : null);
+    if (trimStart) trimStart.value = '00:00:00';
+    if (trimEnd) trimEnd.value = data.duration ? formatDuration(data.duration) : '';
     if (durStr) {
       resultDurationPill.textContent = durStr;
       resultDurationPill.classList.remove('hidden');
-      if (trimEnd) trimEnd.value = durStr;
     } else {
       resultDurationPill.classList.add('hidden');
     }
@@ -219,7 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
       resultStatePill.textContent = '🔴 Live now';
       resultStatePill.className = 'meta-tag tag-live';
     } else {
-      resultStatePill.textContent = '● Ready to save';
+      resultStatePill.textContent = data.status === 'unverified' ? 'Download availability unverified' : '● Ready to save';
       resultStatePill.className = 'meta-tag tag-replay';
     }
 
@@ -318,7 +316,11 @@ document.addEventListener('DOMContentLoaded', () => {
       tabAudio.setAttribute('aria-selected', 'false');
 
       const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
-      if (!hasAudio) {
+      if (currentMetadata?.status === 'unverified') {
+        audioStatusBadge.classList.remove('is-silent');
+        audioStatusHeadline.textContent = 'Audio availability unverified';
+        audioStatusDescription.textContent = 'The source will be checked when the download starts.';
+      } else if (!hasAudio) {
         audioStatusBadge.classList.add('is-silent');
         audioStatusHeadline.textContent = (i18n ? i18n.t('audio_silent_headline') : '🔇 No audio in source');
         audioStatusDescription.textContent = (i18n ? i18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
@@ -540,12 +542,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const startVal = trimStart ? trimStart.value.trim() : '';
     const endVal = trimEnd ? trimEnd.value.trim() : '';
     const totalDur = currentMetadata.duration || 3600;
-    const isTrimmed = (startVal && startVal !== '00:00:00') || (endVal && endVal !== formatDuration(totalDur));
-
-    if (isTrimmed) {
-      if (startVal) url += `&startTime=${encodeURIComponent(startVal)}`;
-      if (endVal) url += `&endTime=${encodeURIComponent(endVal)}`;
-    }
+    if (startVal && startVal !== '00:00:00') url += `&startTime=${encodeURIComponent(startVal)}`;
+    if (endVal && endVal !== formatDuration(totalDur)) url += `&endTime=${encodeURIComponent(endVal)}`;
 
     return url;
   }
@@ -584,9 +582,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
-    // If the Live Video Downloader Companion Extension is installed, use the visitor's own browser session for YouTube
+    // The companion only supports its default video format and untrimmed downloads.
     const hasExtension = document.documentElement.getAttribute('data-lvd-ext') === '1' || window.__LVD_EXTENSION__;
-    if (hasExtension && /(?:youtube\.com|youtu\.be)/i.test(currentMetadata.url)) {
+    const params = new URL(downloadUrl, window.location.origin).searchParams;
+    if (hasExtension && currentMetadata.platform === 'YouTube' &&
+        !isAudio && params.get('formatId') === 'best' && !params.has('startTime') && !params.has('endTime')) {
       try {
         const extResult = await new Promise((resolveExt) => {
           const requestId = 'lvd_' + Date.now() + '_' + Math.random().toString(36).slice(2);
@@ -616,7 +616,7 @@ document.addEventListener('DOMContentLoaded', () => {
           downloadBtnText.textContent = origBtnText;
           if (feedbackTitle && feedbackBody) {
             feedbackTitle.textContent = '✓ Download Started via Companion Extension';
-            feedbackBody.textContent = `Saving ${extResult.filename || filename} directly using your browser session (no bot check).`;
+            feedbackBody.textContent = `Saving ${extResult.filename || filename} through the companion extension.`;
           }
           return;
         }
@@ -631,7 +631,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const contentType = preCheck.headers.get('content-type') || '';
 
-      if (!preCheck.ok || contentType.includes('application/json')) {
+      if (!preCheck.ok || !/^(video|audio)\//i.test(contentType)) {
         let errMsg = 'The video stream could not be loaded from the upstream platform. Please try another video or stream.';
         try {
           const errData = await preCheck.json();
@@ -643,7 +643,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (feedbackTitle && feedbackBody) {
           feedbackTitle.textContent = '⚠️ Download Unavailable';
-          feedbackBody.innerHTML = `<span style="color:#DC2626;font-weight:600;">${errMsg}</span>`;
+          feedbackBody.textContent = errMsg;
         }
         showStatus(errMsg, 'error');
         return;
@@ -673,7 +673,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const errMsg = 'Unable to connect to the media stream right now. Please try again in a moment.';
       if (feedbackTitle && feedbackBody) {
         feedbackTitle.textContent = '⚠️ Download Unavailable';
-        feedbackBody.innerHTML = `<span style="color:#DC2626;font-weight:600;">${errMsg}</span>`;
+        feedbackBody.textContent = errMsg;
       }
       showStatus(errMsg, 'error');
     }
@@ -713,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!currentMetadata) return;
 
     downloadBtn.disabled = true;
-    showStatus('<span class="spinner" aria-hidden="true"></span> Connecting to live broadcast edge...', 'loading');
+    showStatus('Connecting to live broadcast edge...', 'loading');
 
     try {
       const res = await fetch('/api/jobs', {
@@ -807,8 +807,22 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   // Status Banner Helpers
   // =========================================================================
-  function showStatus(message, type = 'error') {
-    statusMessage.innerHTML = message;
+  function showStatus(message, type = 'error', officialAppUrl) {
+    statusMessage.textContent = message;
+    if (type === 'loading') {
+      const spinner = document.createElement('span');
+      spinner.className = 'spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      statusMessage.prepend(spinner, ' ');
+    }
+    if (/^https?:\/\//i.test(officialAppUrl || '')) {
+      const link = document.createElement('a');
+      link.href = officialAppUrl;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Open official page';
+      statusMessage.append(' ', link);
+    }
     statusMessage.className = `status-banner status-${type}`;
     statusMessage.classList.remove('hidden');
   }

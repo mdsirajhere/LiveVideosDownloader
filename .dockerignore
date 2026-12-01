@@ -1,0 +1,7 @@
+.git
+node_modules
+downloads
+.venv
+.env
+.env.*
+cookies.txt
