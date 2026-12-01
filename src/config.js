@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('node:os');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
 // Guarantee /opt/homebrew/bin and /usr/local/bin are always in PATH for yt-dlp & ffmpeg
@@ -25,10 +26,9 @@ const config = {
   proxyUrl: process.env.PROXY_URL || null,
   cookiesPath: (() => {
     if (process.env.YOUTUBE_COOKIES) {
-      const cPath = '/tmp/youtube_cookies.txt';
       try {
-        let raw = process.env.YOUTUBE_COOKIES.trim();
-        let netscapeLines = [];
+        const raw = process.env.YOUTUBE_COOKIES.trimStart();
+        const netscapeLines = [];
 
         // 1. Handle JSON cookie array (e.g. Cookie-Editor export)
         if (raw.startsWith('[') || raw.startsWith('{')) {
@@ -39,8 +39,10 @@ const config = {
               if (!c.domain || !c.name) continue;
               const includeSub = c.domain.startsWith('.') ? 'TRUE' : 'FALSE';
               const secure = c.secure ? 'TRUE' : 'FALSE';
-              const exp = Math.floor(c.expirationDate || c.expires || (Date.now() / 1000 + 86400 * 30));
-              netscapeLines.push(`${c.domain}\t${includeSub}\t${c.path || '/'}\t${secure}\t${exp}\t${c.name}\t${c.value || ''}`);
+              const expiry = c.expirationDate ?? c.expires;
+              const exp = expiry > 0 ? Math.floor(expiry) : '';
+              const domain = c.httpOnly ? `#HttpOnly_${c.domain}` : c.domain;
+              netscapeLines.push(`${domain}\t${includeSub}\t${c.path || '/'}\t${secure}\t${exp}\t${c.name}\t${c.value || ''}`);
             }
           } catch {}
         }
@@ -48,15 +50,15 @@ const config = {
         // 2. Handle Netscape text (including escaped \n or single-line collapsed Render env var)
         if (netscapeLines.length === 0) {
           let text = raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
-          // If Render collapsed all newlines into spaces on a single line, split before domain records
-          if (!text.includes('\n') && (text.match(/\.(?:youtube|google)\.com\s+(?:TRUE|FALSE)\s+/gi) || []).length > 1) {
-            text = text.replace(/\s+(?=\.?(?:[a-z0-9-]+\.)*(?:youtube|google)\.com\s+(?:TRUE|FALSE)\s+\/)/gi, '\n');
+          // Recover cookie records pasted into an environment variable as a single line.
+          if (!text.includes('\n')) {
+            text = text.replace(/\s+(?=(?:#HttpOnly_)?\.?(?:[a-z0-9-]+\.)*(?:youtube|google)\.com[ \t]+(?:TRUE|FALSE)[ \t]+\/)/gi, '\n');
           }
-          for (let line of text.split('\n')) {
-            line = line.trim();
-            if (!line || line.startsWith('#')) continue;
+          for (const row of text.split('\n')) {
+            const line = row.trimStart();
+            if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
             // Normalize whitespace-separated fields to tabs if tabs were lost
-            const parts = line.includes('\t') ? line.split('\t') : line.split(/\s+/);
+            const parts = line.includes('\t') ? line.split('\t') : line.trimEnd().split(/\s+/);
             if (parts.length >= 7) {
               netscapeLines.push(`${parts[0]}\t${parts[1]}\t${parts[2]}\t${parts[3]}\t${parts[4]}\t${parts[5]}\t${parts.slice(6).join(' ')}`);
             }
@@ -64,9 +66,11 @@ const config = {
         }
 
         if (netscapeLines.length > 0) {
+          const cPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lvd-youtube-')), 'cookies.txt');
           const finalContent = `# Netscape HTTP Cookie File\n# Auto-normalized for yt-dlp\n\n${netscapeLines.join('\n')}\n`;
-          fs.writeFileSync(cPath, finalContent, 'utf8');
-          console.log(`[Config] Successfully configured ${netscapeLines.length} YouTube cookies at: ${cPath}`);
+          fs.writeFileSync(cPath, finalContent, { encoding: 'utf8', mode: 0o600 });
+          const httpOnlyCount = netscapeLines.filter(line => line.startsWith('#HttpOnly_')).length;
+          console.log(`[Config] Loaded ${netscapeLines.length} YouTube cookie records (${httpOnlyCount} HttpOnly).`);
           return cPath;
         }
         console.warn('[Config] YOUTUBE_COOKIES was set but contained 0 valid Netscape cookie rows.');

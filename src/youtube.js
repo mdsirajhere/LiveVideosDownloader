@@ -16,4 +16,24 @@ function youtubeArgs(useCookies = true) {
   return args;
 }
 
-module.exports = { isYouTubeUrl, youtubeArgs };
+function youtubeAttempts() {
+  return config.cookiesPath ? [youtubeArgs(false), youtubeArgs(true)] : [youtubeArgs(false)];
+}
+
+function youtubeFailure(details) {
+  if (/video is unavailable|private video|has been removed|unsupported url/i.test(details)) return 'source_unavailable';
+  if (/not a bot|confirm your identity/i.test(details)) return 'source_verification_required';
+  if (/(?:HTTP Error|Server returned) (?:403|429)|too many requests/i.test(details)) return 'source_refused';
+  if (/startup timeout|timed? out|ETIMEDOUT/i.test(details)) return 'source_timeout';
+  if (/ENOENT|no supported javascript runtime|challenge solver script.*(?:missing|not found)|does not look like a Netscape/i.test(details)) return 'engine_configuration';
+  return 'extraction_failed';
+}
+
+function logYouTubeFailure(operation, args, details) {
+  const message = details.split('\n').findLast(line => /^(?:ERROR|WARNING):/.test(line));
+  const safeMessage = message?.replace(/https?:\/\/\S+/gi, '[URL]').slice(0, 280);
+  const session = args.includes('--cookies') ? 'configured session' : 'public request';
+  console.warn(`[YouTube ${operation}] ${session}: ${youtubeFailure(details)}${safeMessage ? ` (${safeMessage})` : ''}`);
+}
+
+module.exports = { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure };

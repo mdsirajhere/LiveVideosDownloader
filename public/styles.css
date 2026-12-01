@@ -714,6 +714,11 @@ button, input, select {
   color: var(--accent-text);
 }
 
+.tag-unverified {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
 .tag-live {
   background: #FEE2E2;
   color: #991B1B;
@@ -972,6 +977,16 @@ button, input, select {
   background-color: var(--accent-hover);
 }
 
+.download-btn {
+  height: auto;
+  min-height: 52px;
+  padding: 10px 16px;
+}
+
+.download-btn .download-icon {
+  flex-shrink: 0;
+}
+
 .btn-secondary-subtle {
   background: transparent;
   color: var(--text-secondary);
@@ -1024,12 +1039,24 @@ button, input, select {
 
 /* Download Feedback Banner (Instant status during processing) */
 .download-feedback {
-  background-color: var(--success-bg);
-  border: 1px solid var(--success-border);
+  background-color: var(--accent-surface);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
   border-radius: var(--radius-md);
   padding: 14px;
-  color: var(--success-text);
   animation: fadeIn 0.2s ease-out;
+}
+
+.download-feedback[data-state="success"] {
+  background-color: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success-text);
+}
+
+.download-feedback[data-state="error"] {
+  background-color: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .feedback-indicator {
@@ -1043,7 +1070,11 @@ button, input, select {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #16a34a;
+  background-color: currentColor;
+  flex-shrink: 0;
+}
+
+.download-feedback[data-state="success"] .feedback-dot {
   animation: pulse-green 1.5s infinite;
 }
 
@@ -1055,7 +1086,6 @@ button, input, select {
 
 .download-feedback p {
   font-size: 0.82rem;
-  color: #15803d;
   margin: 0;
 }
 

@@ -218,7 +218,7 @@ document.addEventListener('DOMContentLoaded', () => {
       resultStatePill.className = 'meta-tag tag-live';
     } else {
       resultStatePill.textContent = data.status === 'unverified' ? 'Download availability unverified' : '● Ready to save';
-      resultStatePill.className = 'meta-tag tag-replay';
+      resultStatePill.className = data.status === 'unverified' ? 'meta-tag tag-unverified' : 'meta-tag tag-replay';
     }
 
     // Multi-video Carousel Clips handling
@@ -424,15 +424,10 @@ document.addEventListener('DOMContentLoaded', () => {
         ? (i18n ? i18n.t('btn_download_mp3') : 'Download MP3 (320 kbps)')
         : (i18n ? i18n.t('btn_download_m4a') : 'Download M4A Audio');
     } else {
-      if (!hasAudio) {
-        const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
-        const silentText = i18n ? i18n.t('silent_source') : 'Silent Source';
-        downloadBtnText.textContent = `${dlText} (${resText} · ${silentText})`;
-      } else {
-        const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
-        const soundText = i18n ? i18n.t('with_sound') : 'With Sound';
-        downloadBtnText.textContent = `${dlText} (${resText} · ${soundText})`;
-      }
+      const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
+      const audioText = hasAudio ? (i18n ? i18n.t('with_sound') : 'With Sound') : (i18n ? i18n.t('silent_source') : 'Silent Source');
+      const details = currentMetadata.status === 'unverified' ? resText : `${resText} · ${audioText}`;
+      downloadBtnText.textContent = `${dlText} (${details})`;
     }
   }
 
@@ -576,6 +571,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Show clear inline status feedback directly below buttons
+    downloadFeedback.dataset.state = 'pending';
     downloadFeedback.classList.remove('hidden');
     downloadFeedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
@@ -614,6 +610,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (extResult && extResult.ok) {
           downloadBtn.disabled = false;
           downloadBtnText.textContent = origBtnText;
+          downloadFeedback.dataset.state = 'success';
           if (feedbackTitle && feedbackBody) {
             feedbackTitle.textContent = '✓ Download Started via Companion Extension';
             feedbackBody.textContent = `Saving ${extResult.filename || filename} through the companion extension.`;
@@ -632,20 +629,19 @@ document.addEventListener('DOMContentLoaded', () => {
       const contentType = preCheck.headers.get('content-type') || '';
 
       if (!preCheck.ok || !/^(video|audio)\//i.test(contentType)) {
-        let errMsg = 'The video stream could not be loaded from the upstream platform. Please try another video or stream.';
-        try {
-          const errData = await preCheck.json();
-          if (errData && errData.error) errMsg = errData.error;
-        } catch {}
+        let errMsg = 'The download server could not send the video. Try again shortly.';
+        if (contentType.includes('application/json')) {
+          try {
+            const errData = await preCheck.json();
+            if (typeof errData?.error === 'string' && errData.error.trim()) errMsg = errData.error;
+          } catch {}
+        }
+        controller.abort();
 
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;
 
-        if (feedbackTitle && feedbackBody) {
-          feedbackTitle.textContent = '⚠️ Download Unavailable';
-          feedbackBody.textContent = errMsg;
-        }
-        showStatus(errMsg, 'error');
+        showDownloadError(errMsg);
         return;
       }
 
@@ -661,6 +657,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       downloadBtn.disabled = false;
       downloadBtnText.textContent = origBtnText;
+      downloadFeedback.dataset.state = 'success';
 
       if (feedbackTitle && feedbackBody) {
         feedbackTitle.textContent = '✓ Download Started in Browser';
@@ -671,12 +668,14 @@ document.addEventListener('DOMContentLoaded', () => {
       downloadBtn.disabled = false;
       downloadBtnText.textContent = origBtnText;
       const errMsg = 'Unable to connect to the media stream right now. Please try again in a moment.';
-      if (feedbackTitle && feedbackBody) {
-        feedbackTitle.textContent = '⚠️ Download Unavailable';
-        feedbackBody.textContent = errMsg;
-      }
-      showStatus(errMsg, 'error');
+      showDownloadError(errMsg);
     }
+  }
+
+  function showDownloadError(message) {
+    downloadFeedback.dataset.state = 'error';
+    feedbackTitle.textContent = 'Download unavailable';
+    feedbackBody.textContent = message;
   }
 
   copyLinkBtn.addEventListener('click', () => {

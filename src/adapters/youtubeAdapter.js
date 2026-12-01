@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, youtubeArgs } = require('../youtube');
+const { isYouTubeUrl, youtubeAttempts, youtubeFailure, logYouTubeFailure } = require('../youtube');
 
 const execFileAsync = promisify(execFile);
 
@@ -21,50 +21,55 @@ class YouTubeAdapter extends BaseAdapter {
     const isShorts = parsedUrl.pathname.startsWith('/shorts/');
     const metadata = { platform: 'YouTube', url };
 
-    try {
-      const { stdout } = await execFileAsync(config.ytdlpPath, [
-        ...youtubeArgs(), '--dump-json', '--no-playlist', '--no-warnings',
-        '--socket-timeout', '8', '--retries', '0', '--extractor-retries', '0', '--', url
-      ], { timeout: 16000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
-      const data = JSON.parse(stdout);
-      const mediaFormats = (data.formats || []).filter(format =>
-        format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'
-      );
-      if (mediaFormats.length === 0) throw new Error('No media formats returned');
+    const attempts = youtubeAttempts();
+    for (const args of attempts) {
+      try {
+        const { stdout } = await execFileAsync(config.ytdlpPath, [
+          ...args, '--dump-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
+          '--extractor-retries', '0', '--', url
+        ], { timeout: 16000 / attempts.length, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+        const data = JSON.parse(stdout);
+        const mediaFormats = (data.formats || []).filter(format =>
+          format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'
+        );
+        if (mediaFormats.length === 0) throw new Error('No media formats returned');
 
-      const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
-        normalizeFormats(mediaFormats, data);
-      const isLive = Boolean(data.is_live);
+        const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
+          normalizeFormats(mediaFormats, data);
+        const isLive = Boolean(data.is_live);
 
-      return {
-        ...metadata,
-        id: data.id,
-        title: data.title || 'YouTube Broadcast',
-        creator: data.uploader || data.channel || 'YouTube Creator',
-        thumbnail: data.thumbnail || data.thumbnails?.[0]?.url || '',
-        duration: data.duration || null,
-        durationFormatted: formatDuration(data.duration),
-        isVertical: isShorts || isVertical,
-        hasAudio,
-        audioNotice,
-        estimatedSize,
-        estimatedSizeFormatted,
-        status: isLive ? 'live' : 'replay',
-        isLive,
-        hasReplay: !isLive,
-        formats,
-        recordingNotice: isLive ? 'Recording starts from the current point in the live broadcast.' : null,
-        verified: true
-      };
-    } catch (err) {
-      const message = err.stderr || err.message;
-      if (/video is unavailable|private video|has been removed|unsupported url/i.test(message)) {
         return {
           ...metadata,
-          status: 'restricted',
-          verified: false,
-          error: 'This YouTube video is unavailable. Check that the link opens a public video.'
+          id: data.id,
+          title: data.title || 'YouTube Broadcast',
+          creator: data.uploader || data.channel || 'YouTube Creator',
+          thumbnail: data.thumbnail || data.thumbnails?.[0]?.url || '',
+          duration: data.duration || null,
+          durationFormatted: formatDuration(data.duration),
+          isVertical: isShorts || isVertical,
+          hasAudio,
+          audioNotice,
+          estimatedSize,
+          estimatedSizeFormatted,
+          status: isLive ? 'live' : 'replay',
+          isLive,
+          hasReplay: !isLive,
+          formats,
+          recordingNotice: isLive ? 'Recording starts from the current point in the live broadcast.' : null,
+          verified: true
         };
+      } catch (err) {
+        const details = err.killed ? 'startup timeout' : (err.stderr || err.message);
+        const failure = youtubeFailure(details);
+        if (failure === 'source_unavailable') {
+          return {
+            ...metadata,
+            status: 'restricted',
+            verified: false,
+            error: 'This YouTube video is unavailable. Check that the link opens a public video.'
+          };
+        }
+        logYouTubeFailure('inspect', args, details);
       }
     }
 

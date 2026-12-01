@@ -2,7 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { isYouTubeUrl, youtubeArgs } = require('./youtube');
+const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure } = require('./youtube');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -256,7 +256,7 @@ class StreamService {
     const isYouTube = isYouTubeUrl(url);
     const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
     const strategies = isYouTube
-      ? [youtubeArgs(), ...(config.cookiesPath ? [youtubeArgs(false)] : [])]
+      ? youtubeAttempts()
       : [['--impersonate', 'chrome'], ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)']];
 
     const ffmpegArgs = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
@@ -275,7 +275,7 @@ class StreamService {
     let upstreamError = '';
     for (const strategy of strategies) {
       if (res.destroyed) return;
-      const args = [...strategy, '--no-playlist', '--no-warnings', '--socket-timeout', '8',
+      const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
       if (!isAudioOnly) args.push('--merge-output-format', 'mkv');
       if (isYouTube) args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
@@ -286,10 +286,25 @@ class StreamService {
       const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, strategies.length > 1 ? 12000 : 24000);
       upstreamError += result;
       if (res.headersSent || res.destroyed) return;
+      if (isYouTube) logYouTubeFailure('download', strategy, result);
+    }
+
+    if (isYouTube) {
+      const code = youtubeFailure(upstreamError);
+      const unavailable = code === 'source_unavailable';
+      const errors = {
+        source_unavailable: 'This YouTube video is unavailable. Check that the link opens a public video.',
+        source_verification_required: 'YouTube is asking our server to verify its session before downloading. Try again later.',
+        source_refused: 'YouTube refused the download request from our server. Try again later.',
+        source_timeout: 'YouTube took too long to send the media. Try again shortly.',
+        engine_configuration: 'The video download service is unavailable. Try again later.',
+        extraction_failed: 'The server could not retrieve a playable stream from YouTube. Try again later.'
+      };
+      return res.status(unavailable ? 422 : 424).json({ code, error: errors[code] });
     }
 
     if (/sign in|confirm you|403|429|bot/i.test(upstreamError)) {
-      return res.status(502).json({ error: `${isYouTube ? 'YouTube' : 'The source'} refused the media request. Try again later or use another public video.` });
+      return res.status(502).json({ error: 'The source refused the media request. Try again later or use another public video.' });
     }
     if (upstreamError.includes('startup timeout')) {
       return res.status(504).json({ error: 'The media took too long to start. Please try again.' });
