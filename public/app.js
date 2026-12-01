@@ -822,4 +822,14 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   window.addEventListener('lvd:langChange', onLangChange);
   window.addEventListener('streamvault:langChange', onLangChange);
+
+  // Auto-fill and inspect if ?url= is passed (e.g. from companion browser extension)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const prefillUrl = params.get('url');
+    if (prefillUrl && urlInput && inspectForm) {
+      urlInput.value = prefillUrl;
+      inspectForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    }
+  } catch {}
 });
