@@ -185,18 +185,19 @@ async function extractYouTubeInPage() {
         if (keyM) apiKey = keyM[1];
       }
       if (apiKey) {
-        for (const client of [
-          { clientName: 'ANDROID', clientVersion: '21.26.364', androidSdkVersion: 30, osName: 'Android', osVersion: '11' },
-          { clientName: 'ANDROID_VR', clientVersion: '1.65.10', deviceMake: 'Oculus', deviceModel: 'Quest 3', androidSdkVersion: 32, osName: 'Android', osVersion: '12L' },
-          { clientName: 'IOS', clientVersion: '21.26.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' }
+        for (const attempt of [
+          { creds: 'omit', client: { clientName: 'ANDROID', clientVersion: '21.26.364', androidSdkVersion: 30, osName: 'Android', osVersion: '11' } },
+          { creds: 'include', client: { clientName: 'ANDROID', clientVersion: '21.26.364', androidSdkVersion: 30, osName: 'Android', osVersion: '11' } },
+          { creds: 'include', client: { clientName: 'ANDROID_VR', clientVersion: '1.65.10', deviceMake: 'Oculus', deviceModel: 'Quest 3', androidSdkVersion: 32, osName: 'Android', osVersion: '12L' } },
+          { creds: 'omit', client: { clientName: 'IOS', clientVersion: '21.26.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' } }
         ]) {
           try {
             const r = await fetch(`/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`, {
               method: 'POST',
-              credentials: 'include',
+              credentials: attempt.creds,
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                context: { client: { ...client, hl: 'en', gl: 'US' } },
+                context: { client: { ...attempt.client, hl: 'en', gl: 'US' } },
                 videoId
               })
             });
