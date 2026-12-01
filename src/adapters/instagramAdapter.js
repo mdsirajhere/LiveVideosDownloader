@@ -19,11 +19,11 @@ class InstagramAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
-    const runYtdlp = () => new Promise((resolveProc) => {
+    const runYtdlp = (useImpersonate) => new Promise((resolveProc) => {
       const args = [
         '--dump-json',
         '--no-warnings',
-        '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        ...(useImpersonate ? ['--impersonate', 'chrome'] : ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)']),
         url
       ];
 
@@ -41,24 +41,23 @@ class InstagramAdapter extends BaseAdapter {
       proc.on('close', (code) => {
         resolveProc({ code, stdout, stderr });
       });
-
-      proc.on('error', (err) => {
-        resolveProc({ code: 1, stdout: '', stderr: err.message });
-      });
     });
 
-    const { code, stdout, stderr } = await runYtdlp();
+    let { code, stdout, stderr } = await runYtdlp(true);
+    if (code !== 0 && stderr.includes('Impersonate target')) {
+      ({ code, stdout, stderr } = await runYtdlp(false));
+    }
 
     if (code !== 0 || !stdout.trim()) {
       const errLower = stderr.toLowerCase();
-      if (errLower.includes('login') || errLower.includes('checkpoint') || errLower.includes('sign in')) {
+      if (errLower.includes('login') || errLower.includes('checkpoint') || errLower.includes('sign in') || errLower.includes('empty media response')) {
         return {
           platform: 'Instagram',
           url,
           status: 'restricted',
           isLive: false,
           hasReplay: false,
-          error: 'This Instagram post requires sign-in or is private. Only public Instagram Reels and posts are accessible.'
+          error: 'This Instagram post requires sign-in, is age-restricted, or is blocked from public access. Only fully public Instagram Reels/posts accessible without logging in can be downloaded.'
         };
       }
       if (errLower.includes('private') || errLower.includes('restricted')) {
