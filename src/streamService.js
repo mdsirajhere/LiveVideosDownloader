@@ -437,7 +437,16 @@ class StreamService {
       let ffmpegErr = '';
       let advanced = false;
 
+      // Prevent hanging past Cloudflare's 30s edge timeout before first byte arrives
+      const firstByteTimer = setTimeout(() => {
+        if (!headersSent && !advanced && !clientClosed) {
+          errBuf += ' Upstream stream timeout.';
+          tryNext();
+        }
+      }, 12000);
+
       const tryNext = () => {
+        clearTimeout(firstByteTimer);
         if (advanced || headersSent || clientClosed || res.headersSent) return;
         advanced = true;
         if (errBuf.trim()) lastErr = errBuf.trim();
@@ -456,6 +465,7 @@ class StreamService {
       ffmpegProc.stdout.on('data', (chunk) => {
         if (clientClosed) return;
         if (!headersSent) {
+          clearTimeout(firstByteTimer);
           headersSent = true;
           res.setHeader('Content-Type', contentType);
           res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);

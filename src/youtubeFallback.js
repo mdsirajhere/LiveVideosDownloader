@@ -88,12 +88,12 @@ async function resolveYouTubeViaInvidious(url, formatId, audioOnly = false) {
   const videoId = extractYouTubeId(url);
   if (!videoId) return null;
 
-  const instances = await getHealthyInstances();
+  const instances = (await getHealthyInstances()).slice(0, 2);
   const maxHeight = parseMaxHeight(formatId);
 
   for (const base of instances) {
     try {
-      const data = await fetchJson(`${base}/api/v1/videos/${videoId}?local=true`, 8000);
+      const data = await fetchJson(`${base}/api/v1/videos/${videoId}?local=true`, 3500);
       if (!data || data.error) continue;
 
       const adaptive = Array.isArray(data.adaptiveFormats) ? data.adaptiveFormats : [];

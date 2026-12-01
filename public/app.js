@@ -668,16 +668,14 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      // Fallback direct click if pre-check fails due to network quirk
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.setAttribute('download', filename);
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-
       downloadBtn.disabled = false;
       downloadBtnText.textContent = origBtnText;
+      const errMsg = 'Unable to connect to the media stream right now. Please try again in a moment.';
+      if (feedbackTitle && feedbackBody) {
+        feedbackTitle.textContent = '⚠️ Download Unavailable';
+        feedbackBody.innerHTML = `<span style="color:#DC2626;font-weight:600;">${errMsg}</span>`;
+      }
+      showStatus(errMsg, 'error');
     }
   }
 
