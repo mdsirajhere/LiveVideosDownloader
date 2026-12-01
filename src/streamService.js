@@ -5,7 +5,7 @@ const config = require('./config');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
-    return 'bestvideo+bestaudio/best[ext=mp4]/best/b/18';
+    return 'bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best/b/18';
   }
   if (formatId === 'audio_only' || formatId === '234' || formatId === '251' || formatId === '140') {
     return 'bestaudio/best/18';
@@ -14,7 +14,7 @@ function buildFormatSpec(formatId) {
   const resMatch = formatId.match(/^(\d+)p$/i) || (standardHeights.includes(parseInt(formatId, 10)) ? [formatId, formatId] : null);
   if (resMatch) {
     const tier = parseInt(resMatch[1], 10);
-    return `bestvideo[height<=${tier}]+bestaudio/best[height<=${tier}]/best[ext=mp4]/best/b/18`;
+    return `bestvideo[height<=${tier}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=${tier}]+bestaudio/best[height<=${tier}]/best[ext=mp4]/best/b/18`;
   }
   return `${formatId}+bestaudio/${formatId}/bestvideo+bestaudio/best[ext=mp4]/best/b/18`;
 }
@@ -46,8 +46,12 @@ class StreamService {
 
     if (url.includes('youtube.com') || url.includes('youtu.be')) {
       if (config.nodePath) args.push('--js-runtimes', `node:${config.nodePath}`);
-      if (config.cookiesPath) args.push('--cookies', config.cookiesPath);
-      args.push('--extractor-args', 'youtube:player_client=android');
+      if (config.cookiesPath) {
+        args.push('--cookies', config.cookiesPath);
+        args.push('--extractor-args', 'youtube:player_client=web,mweb,tv');
+      } else {
+        args.push('--extractor-args', 'youtube:player_client=mweb,tv,android');
+      }
     } else {
       args.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     }
@@ -226,15 +230,6 @@ class StreamService {
    */
   static async streamDirectReplay({ url, formatId, title, startTime, endTime, audioOnly, audioFormat, res, req }) {
     const formatSpec = buildFormatSpec(formatId);
-
-    let childProc = null;
-
-    req.on('close', () => {
-      if (!res.writableEnded) {
-        if (childProc && !childProc.killed) childProc.kill('SIGKILL');
-      }
-    });
-
     const isAudioOnly = audioOnly === true || audioOnly === 'true' || audioOnly === '1' || formatId === 'audio_only';
     const isMp3 = isAudioOnly && (audioFormat === 'mp3' || !audioFormat || audioFormat === 'default');
     const ext = isAudioOnly ? (isMp3 ? 'mp3' : 'm4a') : 'mp4';
@@ -255,78 +250,163 @@ class StreamService {
       return res.status(200).end();
     }
 
-    const ytdlpArgs = [
-      '--no-playlist',
-      '--no-warnings'
-    ];
+    let activeYtdlp = null;
+    let activeFfmpeg = null;
+    let clientClosed = false;
 
-    if (url.includes('youtube.com') || url.includes('youtu.be')) {
-      if (config.nodePath) ytdlpArgs.push('--js-runtimes', `node:${config.nodePath}`);
-      if (config.cookiesPath) ytdlpArgs.push('--cookies', config.cookiesPath);
-      ytdlpArgs.push('--extractor-args', 'youtube:player_client=android');
+    const killActive = () => {
+      if (activeYtdlp && !activeYtdlp.killed) {
+        try { activeYtdlp.kill('SIGKILL'); } catch {}
+      }
+      if (activeFfmpeg && !activeFfmpeg.killed) {
+        try { activeFfmpeg.kill('SIGKILL'); } catch {}
+      }
+    };
+
+    req.on('close', () => {
+      clientClosed = true;
+      if (!res.writableEnded) {
+        killActive();
+      }
+    });
+
+    const isYouTube = url.includes('youtube.com') || url.includes('youtu.be');
+    const strategies = [];
+    if (isYouTube) {
+      // 1. Authenticated web/mweb/tv client with cookies + JS runtime + PO token (never mix cookies with android)
+      if (config.cookiesPath) {
+        strategies.push({ name: 'yt-cookies-web', useCookies: true, extractorArgs: 'youtube:player_client=web,mweb,tv' });
+      }
+      // 2. PO Token + mweb/tv without cookies
+      strategies.push({ name: 'yt-pot-mweb', useCookies: false, extractorArgs: 'youtube:player_client=mweb,tv' });
+      // 3. Android client without cookies
+      strategies.push({ name: 'yt-android', useCookies: false, extractorArgs: 'youtube:player_client=android' });
+      // 4. iOS client without cookies
+      strategies.push({ name: 'yt-ios', useCookies: false, extractorArgs: 'youtube:player_client=ios' });
     } else {
-      ytdlpArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+      // Non-YouTube: try curl_cffi browser impersonation first, then standard User-Agent fallback
+      strategies.push({ name: 'impersonate-chrome', impersonate: true });
+      strategies.push({ name: 'standard-ua', impersonate: false });
     }
-
-    ytdlpArgs.push('-f', formatSpec);
-
-    if (startTime || endTime) {
-      ytdlpArgs.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
-    }
-
-    if (isAudioOnly) {
-      ytdlpArgs.push('-x');
-      if (isMp3) ytdlpArgs.push('--audio-format', 'mp3');
-    }
-
-    ytdlpArgs.push('-o', '-');
-    ytdlpArgs.push(url);
 
     const ffmpegDir = config.ffmpegPath ? path.dirname(config.ffmpegPath) : '/opt/homebrew/bin';
-    childProc = spawn(config.ytdlpPath, ytdlpArgs, {
-      env: {
-        ...process.env,
-        PATH: `${ffmpegDir}:${process.env.PATH || ''}`
-      }
-    });
+    const spawnEnv = {
+      ...process.env,
+      PATH: `${ffmpegDir}:${process.env.PATH || ''}`
+    };
 
-    let headersSent = false;
-    let errBuf = '';
-
-    childProc.stdout.on('data', (chunk) => {
-      if (!headersSent) {
-        headersSent = true;
-        res.setHeader('Content-Type', contentType);
-        res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
-      }
-      res.write(chunk);
-    });
-
-    childProc.stderr.on('data', (d) => {
-      errBuf += d.toString();
-    });
-
-    childProc.on('error', (err) => {
-      console.error('[StreamService Direct] childProc error:', err);
-      if (!headersSent && !res.headersSent) {
-        headersSent = true;
+    const runStrategy = (idx) => {
+      if (clientClosed || res.headersSent || res.writableEnded) return;
+      if (idx >= strategies.length) {
         res.setHeader('Content-Type', 'application/json');
-        return res.status(502).json({ error: 'Stream engine error: ' + err.message });
+        const msg = lastErr.includes('bot') || lastErr.includes('Sign in')
+          ? 'YouTube Cloud Bot Check: YouTube is requiring fresh session verification for this server IP. Please update YOUTUBE_COOKIES in Render Environment variables.'
+          : 'Stream extraction error: ' + (lastErr.trim() || 'All download strategies failed.');
+        return res.status(502).json({ error: msg });
       }
-    });
 
-    childProc.on('close', (code) => {
-      if (!headersSent && !res.headersSent) {
-        headersSent = true;
-        res.setHeader('Content-Type', 'application/json');
-        const isBotCheck = errBuf.includes('bot') || errBuf.includes('Sign in');
-        const userMsg = isBotCheck
-          ? 'YouTube Cloud Bot Check: YouTube is requiring session verification for this server IP. Please add YOUTUBE_COOKIES in Render Environment variables to download YouTube videos.'
-          : 'Stream extraction error: ' + (errBuf.trim() || `Process exited with code ${code}`);
-        return res.status(502).json({ error: userMsg });
+      const strat = strategies[idx];
+      const ytdlpArgs = [
+        '--no-playlist',
+        '--no-warnings'
+      ];
+
+      if (isYouTube) {
+        if (config.nodePath) ytdlpArgs.push('--js-runtimes', `node:${config.nodePath}`);
+        if (strat.useCookies && config.cookiesPath) ytdlpArgs.push('--cookies', config.cookiesPath);
+        if (strat.extractorArgs) ytdlpArgs.push('--extractor-args', strat.extractorArgs);
+      } else if (strat.impersonate) {
+        ytdlpArgs.push('--impersonate', 'chrome');
+      } else {
+        ytdlpArgs.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
       }
-      res.end();
-    });
+
+      ytdlpArgs.push('-f', isAudioOnly ? 'bestaudio/best/18' : formatSpec);
+      if (!isAudioOnly) {
+        // mkv supports streaming merged video+audio to stdout cleanly for ffmpeg remuxing
+        ytdlpArgs.push('--merge-output-format', 'mkv');
+      }
+      if (startTime || endTime) {
+        ytdlpArgs.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
+      }
+      if (config.ffmpegPath) {
+        ytdlpArgs.push('--ffmpeg-location', path.dirname(config.ffmpegPath));
+      }
+      ytdlpArgs.push('-o', '-');
+      ytdlpArgs.push(url);
+
+      // Remux/transcode yt-dlp stdout via FFmpeg into universally playable fragmented MP4 or MP3/M4A
+      const ffmpegArgs = ['-y', '-i', 'pipe:0'];
+      if (isAudioOnly) {
+        ffmpegArgs.push('-vn');
+        if (isMp3) {
+          ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
+        } else {
+          ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+        }
+      } else {
+        ffmpegArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+      }
+
+      console.log(`[DirectReplay] Trying strategy ${strat.name} for ${url}`);
+      const ytdlpProc = spawn(config.ytdlpPath, ytdlpArgs, { env: spawnEnv });
+      const ffmpegProc = spawn(config.ffmpegPath, ffmpegArgs, { env: spawnEnv });
+      activeYtdlp = ytdlpProc;
+      activeFfmpeg = ffmpegProc;
+
+      let headersSent = false;
+      let errBuf = '';
+      let ffmpegErr = '';
+      let advanced = false;
+
+      const tryNext = () => {
+        if (advanced || headersSent || clientClosed || res.headersSent) return;
+        advanced = true;
+        if (errBuf.trim()) lastErr = errBuf.trim();
+        else if (ffmpegErr.trim()) lastErr = ffmpegErr.trim();
+        killActive();
+        runStrategy(idx + 1);
+      };
+
+      ytdlpProc.stdout.pipe(ffmpegProc.stdin);
+      ffmpegProc.stdin.on('error', () => {});
+      ytdlpProc.stdout.on('error', () => {});
+
+      ytdlpProc.stderr.on('data', (d) => { errBuf += d.toString(); });
+      ffmpegProc.stderr.on('data', (d) => { ffmpegErr += d.toString(); });
+
+      ffmpegProc.stdout.on('data', (chunk) => {
+        if (clientClosed) return;
+        if (!headersSent) {
+          headersSent = true;
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
+        }
+        res.write(chunk);
+      });
+
+      ytdlpProc.on('error', (err) => {
+        errBuf += err.message;
+        tryNext();
+      });
+
+      ffmpegProc.on('error', (err) => {
+        ffmpegErr += err.message;
+        tryNext();
+      });
+
+      ffmpegProc.on('close', (code) => {
+        if (headersSent) {
+          if (!res.writableEnded) res.end();
+        } else {
+          console.warn(`[DirectReplay] Strategy ${strat.name} failed (ffmpeg code=${code}):`, errBuf.slice(0, 300));
+          tryNext();
+        }
+      });
+    };
+
+    let lastErr = '';
+    runStrategy(0);
   }
 
   /**

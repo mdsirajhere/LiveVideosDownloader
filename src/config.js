@@ -26,13 +26,49 @@ const config = {
     if (process.env.YOUTUBE_COOKIES) {
       const cPath = '/tmp/youtube_cookies.txt';
       try {
-        let cookieContent = process.env.YOUTUBE_COOKIES.replace(/\\n/g, '\n').trim();
-        if (!cookieContent.includes('# Netscape HTTP Cookie File')) {
-          cookieContent = `# Netscape HTTP Cookie File\n# This is a generated cookie file for yt-dlp\n\n${cookieContent}\n`;
+        let raw = process.env.YOUTUBE_COOKIES.trim();
+        let netscapeLines = [];
+
+        // 1. Handle JSON cookie array (e.g. Cookie-Editor export)
+        if (raw.startsWith('[') || raw.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw);
+            const arr = Array.isArray(parsed) ? parsed : (parsed.cookies || []);
+            for (const c of arr) {
+              if (!c.domain || !c.name) continue;
+              const includeSub = c.domain.startsWith('.') ? 'TRUE' : 'FALSE';
+              const secure = c.secure ? 'TRUE' : 'FALSE';
+              const exp = Math.floor(c.expirationDate || c.expires || (Date.now() / 1000 + 86400 * 30));
+              netscapeLines.push(`${c.domain}\t${includeSub}\t${c.path || '/'}\t${secure}\t${exp}\t${c.name}\t${c.value || ''}`);
+            }
+          } catch {}
         }
-        fs.writeFileSync(cPath, cookieContent, 'utf8');
-        console.log('[Config] Successfully configured YouTube cookies at:', cPath);
-        return cPath;
+
+        // 2. Handle Netscape text (including escaped \n or single-line collapsed Render env var)
+        if (netscapeLines.length === 0) {
+          let text = raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+          // If Render collapsed all newlines into spaces on a single line, split before domain records
+          if (!text.includes('\n') && (text.match(/\.(?:youtube|google)\.com\s+(?:TRUE|FALSE)\s+/gi) || []).length > 1) {
+            text = text.replace(/\s+(?=\.?(?:[a-z0-9-]+\.)*(?:youtube|google)\.com\s+(?:TRUE|FALSE)\s+\/)/gi, '\n');
+          }
+          for (let line of text.split('\n')) {
+            line = line.trim();
+            if (!line || line.startsWith('#')) continue;
+            // Normalize whitespace-separated fields to tabs if tabs were lost
+            const parts = line.includes('\t') ? line.split('\t') : line.split(/\s+/);
+            if (parts.length >= 7) {
+              netscapeLines.push(`${parts[0]}\t${parts[1]}\t${parts[2]}\t${parts[3]}\t${parts[4]}\t${parts[5]}\t${parts.slice(6).join(' ')}`);
+            }
+          }
+        }
+
+        if (netscapeLines.length > 0) {
+          const finalContent = `# Netscape HTTP Cookie File\n# Auto-normalized for yt-dlp\n\n${netscapeLines.join('\n')}\n`;
+          fs.writeFileSync(cPath, finalContent, 'utf8');
+          console.log(`[Config] Successfully configured ${netscapeLines.length} YouTube cookies at: ${cPath}`);
+          return cPath;
+        }
+        console.warn('[Config] YOUTUBE_COOKIES was set but contained 0 valid Netscape cookie rows.');
       } catch (err) {
         console.error('[Config] Failed to write cookies file:', err);
       }

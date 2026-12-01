@@ -584,10 +584,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
+    const controller = new AbortController();
     try {
-      // Pre-check stream: prevent saving 502 JSON error pages as unplayable mp4 files
+      // Pre-check stream headers: prevent saving 502 JSON error pages as unplayable mp4 files
       const preCheck = await fetch(downloadUrl, {
-        headers: { 'Range': 'bytes=0-1024' }
+        signal: controller.signal
       });
       const contentType = preCheck.headers.get('content-type') || '';
 
@@ -609,7 +610,9 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // Stream is verified! Initiate browser streaming download
+      // Headers verified! Abort pre-check body transfer so server frees it, then hand off to browser download manager
+      controller.abort();
+
       const a = document.createElement('a');
       a.href = downloadUrl;
       a.setAttribute('download', filename);
@@ -625,6 +628,7 @@ document.addEventListener('DOMContentLoaded', () => {
         feedbackBody.textContent = `Saving ${filename} directly to your browser's download manager with full sound.`;
       }
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       // Fallback direct click if pre-check fails due to network quirk
       const a = document.createElement('a');
       a.href = downloadUrl;
