@@ -22,6 +22,7 @@ const config = {
   ytdlpPath: process.env.YTDLP_PATH ? path.resolve(__dirname, '../', process.env.YTDLP_PATH) : 'yt-dlp',
   ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
   nodePath: process.env.NODE_PATH || 'node',
+  proxyUrl: process.env.PROXY_URL || null,
   cookiesPath: (() => {
     if (process.env.YOUTUBE_COOKIES) {
       const cPath = '/tmp/youtube_cookies.txt';

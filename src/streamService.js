@@ -2,6 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { resolveYouTubeViaInvidious } = require('./youtubeFallback');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -271,29 +272,105 @@ class StreamService {
     });
 
     const isYouTube = url.includes('youtube.com') || url.includes('youtu.be');
-    const strategies = [];
-    if (isYouTube) {
-      // 1. Authenticated web/mweb/tv client with cookies + JS runtime + PO token (never mix cookies with android)
-      if (config.cookiesPath) {
-        strategies.push({ name: 'yt-cookies-web', useCookies: true, extractorArgs: 'youtube:player_client=web,mweb,tv' });
-      }
-      // 2. PO Token + mweb/tv without cookies
-      strategies.push({ name: 'yt-pot-mweb', useCookies: false, extractorArgs: 'youtube:player_client=mweb,tv' });
-      // 3. Android client without cookies
-      strategies.push({ name: 'yt-android', useCookies: false, extractorArgs: 'youtube:player_client=android' });
-      // 4. iOS client without cookies
-      strategies.push({ name: 'yt-ios', useCookies: false, extractorArgs: 'youtube:player_client=ios' });
-    } else {
-      // Non-YouTube: try curl_cffi browser impersonation first, then standard User-Agent fallback
-      strategies.push({ name: 'impersonate-chrome', impersonate: true });
-      strategies.push({ name: 'standard-ua', impersonate: false });
-    }
-
     const ffmpegDir = config.ffmpegPath ? path.dirname(config.ffmpegPath) : '/opt/homebrew/bin';
     const spawnEnv = {
       ...process.env,
       PATH: `${ffmpegDir}:${process.env.PATH || ''}`
     };
+
+    // Helper: stream directly from Invidious proxied URLs via FFmpeg
+    const tryInvidiousStream = async () => {
+      try {
+        console.log(`[DirectReplay] Trying Invidious free relay for ${url}`);
+        const inv = await resolveYouTubeViaInvidious(url, formatId, isAudioOnly);
+        if (!inv) return false;
+        console.log(`[DirectReplay] Invidious resolved via ${inv.instance} (mode=${inv.mode})`);
+
+        return await new Promise((resolveStream) => {
+          if (clientClosed || res.headersSent || res.writableEnded) return resolveStream(false);
+          const ffmpegArgs = ['-y'];
+          const addInput = (inputUrl) => {
+            ffmpegArgs.push(
+              '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+              '-reconnect', '1',
+              '-reconnect_streamed', '1',
+              '-reconnect_delay_max', '5'
+            );
+            if (startTime) ffmpegArgs.push('-ss', startTime);
+            ffmpegArgs.push('-i', inputUrl);
+          };
+
+          if (inv.mode === 'audio') {
+            addInput(inv.audioUrl);
+            if (endTime) ffmpegArgs.push('-to', endTime);
+            ffmpegArgs.push('-vn');
+            if (isMp3) {
+              ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
+            } else {
+              ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+            }
+          } else if (inv.mode === 'dual') {
+            addInput(inv.videoUrl);
+            addInput(inv.audioUrl);
+            if (endTime) ffmpegArgs.push('-to', endTime);
+            ffmpegArgs.push('-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+          } else {
+            addInput(inv.videoUrl);
+            if (endTime) ffmpegArgs.push('-to', endTime);
+            ffmpegArgs.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+          }
+
+          const ffmpegProc = spawn(config.ffmpegPath, ffmpegArgs, { env: spawnEnv });
+          activeFfmpeg = ffmpegProc;
+
+          let headersSent = false;
+          let errText = '';
+
+          ffmpegProc.stderr.on('data', (d) => { errText += d.toString(); });
+          ffmpegProc.stdout.on('data', (chunk) => {
+            if (clientClosed) return;
+            if (!headersSent) {
+              headersSent = true;
+              res.setHeader('Content-Type', contentType);
+              res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}"; filename*=UTF-8''${safeTitle}`);
+            }
+            res.write(chunk);
+          });
+          ffmpegProc.on('error', () => {
+            if (!headersSent) resolveStream(false);
+          });
+          ffmpegProc.on('close', (code) => {
+            if (headersSent) {
+              if (!res.writableEnded) res.end();
+              resolveStream(true);
+            } else {
+              console.warn(`[DirectReplay] Invidious FFmpeg failed (code=${code}):`, errText.slice(0, 200));
+              resolveStream(false);
+            }
+          });
+        });
+      } catch (err) {
+        console.warn('[DirectReplay] Invidious error:', err.message);
+        return false;
+      }
+    };
+
+    if (isYouTube && !config.proxyUrl) {
+      const ok = await tryInvidiousStream();
+      if (ok || clientClosed || res.headersSent || res.writableEnded) return;
+    }
+
+    const strategies = [];
+    if (isYouTube) {
+      if (config.cookiesPath) {
+        strategies.push({ name: 'yt-cookies-web', useCookies: true, extractorArgs: 'youtube:player_client=web,mweb,tv' });
+      }
+      strategies.push({ name: 'yt-pot-mweb', useCookies: false, extractorArgs: 'youtube:player_client=mweb,android' });
+    } else {
+      // Non-YouTube: try curl_cffi browser impersonation first, then standard User-Agent fallback
+      strategies.push({ name: 'impersonate-chrome', impersonate: true });
+      strategies.push({ name: 'standard-ua', impersonate: false });
+    }
 
     const runStrategy = (idx) => {
       if (clientClosed || res.headersSent || res.writableEnded) return;
@@ -312,6 +389,7 @@ class StreamService {
       ];
 
       if (isYouTube) {
+        if (config.proxyUrl) ytdlpArgs.push('--proxy', config.proxyUrl);
         if (config.nodePath) ytdlpArgs.push('--js-runtimes', `node:${config.nodePath}`);
         if (strat.useCookies && config.cookiesPath) ytdlpArgs.push('--cookies', config.cookiesPath);
         if (strat.extractorArgs) ytdlpArgs.push('--extractor-args', strat.extractorArgs);
