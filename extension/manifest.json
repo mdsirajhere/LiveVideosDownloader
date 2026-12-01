@@ -1,13 +1,23 @@
 {
   "manifest_version": 3,
   "name": "Live Video Downloader Companion",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "Download YouTube, Instagram, TikTok, X & Twitch videos using your own browser session — zero bot blocks.",
   "permissions": [
     "activeTab",
     "scripting",
-    "downloads"
+    "downloads",
+    "declarativeNetRequest"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "youtube_headers",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.googlevideo.com/*",
