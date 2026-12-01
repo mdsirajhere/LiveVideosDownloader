@@ -177,13 +177,18 @@ async function extractYouTubeInPage() {
 
     let formats = collectDirectFormats(playerResp);
 
-    // If page playerResponse uses signatureCipher (no direct .url), call Innertube IOS/ANDROID_VR with user's cookies
+    // If page playerResponse uses signatureCipher/SABR (no direct .url), call Innertube ANDROID/ANDROID_VR/IOS with user's cookies
     if (formats.length === 0) {
-      const apiKey = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
+      let apiKey = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
+      if (!apiKey) {
+        const keyM = document.documentElement.innerHTML.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
+        if (keyM) apiKey = keyM[1];
+      }
       if (apiKey) {
         for (const client of [
-          { clientName: 'IOS', clientVersion: '19.29.1' },
-          { clientName: 'ANDROID_VR', clientVersion: '1.60.19', androidSdkVersion: 32 }
+          { clientName: 'ANDROID', clientVersion: '21.26.364', androidSdkVersion: 30, osName: 'Android', osVersion: '11' },
+          { clientName: 'ANDROID_VR', clientVersion: '1.65.10', deviceMake: 'Oculus', deviceModel: 'Quest 3', androidSdkVersion: 32, osName: 'Android', osVersion: '12L' },
+          { clientName: 'IOS', clientVersion: '21.26.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' }
         ]) {
           try {
             const r = await fetch(`/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`, {

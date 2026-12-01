@@ -584,6 +584,44 @@ document.addEventListener('DOMContentLoaded', () => {
     const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
+    // If the Live Video Downloader Companion Extension is installed, use the visitor's own browser session for YouTube
+    if (window.__LVD_EXTENSION__ && /(?:youtube\.com|youtu\.be)/i.test(currentMetadata.url)) {
+      try {
+        const extResult = await new Promise((resolveExt) => {
+          const requestId = 'lvd_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+          const timer = setTimeout(() => {
+            window.removeEventListener('message', onMsg);
+            resolveExt({ ok: false, error: 'Extension timeout' });
+          }, 15000);
+          function onMsg(event) {
+            if (event.source === window && event.data && event.data.type === 'LVD_EXT_DOWNLOAD_RESULT' && event.data.requestId === requestId) {
+              clearTimeout(timer);
+              window.removeEventListener('message', onMsg);
+              resolveExt(event.data);
+            }
+          }
+          window.addEventListener('message', onMsg);
+          window.postMessage({
+            type: 'LVD_EXT_DOWNLOAD',
+            requestId,
+            url: currentMetadata.url,
+            title: currentMetadata.title,
+            audioOnly: isAudio
+          }, '*');
+        });
+
+        if (extResult && extResult.ok) {
+          downloadBtn.disabled = false;
+          downloadBtnText.textContent = origBtnText;
+          if (feedbackTitle && feedbackBody) {
+            feedbackTitle.textContent = '✓ Download Started via Companion Extension';
+            feedbackBody.textContent = `Saving ${extResult.filename || filename} directly using your browser session (no bot check).`;
+          }
+          return;
+        }
+      } catch {}
+    }
+
     const controller = new AbortController();
     try {
       // Pre-check stream headers: prevent saving 502 JSON error pages as unplayable mp4 files
