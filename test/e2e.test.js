@@ -320,12 +320,14 @@ async function runTests() {
 
     // 7. Test Immediate Browser Streaming Download for Ended Livestreams
     console.log('[Test 7] Testing Immediate Browser Streaming Download (/api/stream-download)...');
+    const browserDownload = '0123456789abcdef0123456789abcdef';
     const replayParams = new URLSearchParams({
       url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
       formatId: '360p',
       title: 'Big_Buck_Bunny',
       startTime: '00:00:05',
-      endTime: '00:00:10'
+      endTime: '00:00:10',
+      browserDownload
     });
     const replayStreamUrl = `${baseUrl}/api/stream-download?${replayParams}`;
     
@@ -373,6 +375,9 @@ async function runTests() {
     assert.strictEqual(streamDownloadResult.statusCode, 200, 'Direct streaming must return HTTP 200');
     assert.strictEqual(streamDownloadResult.headers['content-type'], 'video/mp4', 'Direct stream must be video/mp4');
     assert.match(streamDownloadResult.headers['content-disposition'], /attachment; filename="Big_Buck_Bunny_clip_00-00-05_to_00-00-10\.mp4"/);
+    const downloadSignal = streamDownloadResult.headers['set-cookie']?.[0] || '';
+    assert.ok(downloadSignal.startsWith(`lvd_media_${browserDownload}=ready;`));
+    assert.match(downloadSignal, /SameSite=Strict/);
     assert.ok(streamDownloadResult.bytes > 65536, 'Direct stream must deliver stream chunks immediately without waiting for server file completion');
     console.log(`  ✓ Immediate stream download verified: received ${streamDownloadResult.bytes} bytes directly via HTTP chunking.`);
     console.log('  ✓ Verified attachment filename and MP4 content type.');

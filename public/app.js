@@ -652,56 +652,79 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    const controller = new AbortController();
-    try {
-      // Pre-check stream headers: prevent saving 502 JSON error pages as unplayable mp4 files
-      const preCheck = await fetch(downloadUrl, {
-        signal: controller.signal
-      });
-      const contentType = preCheck.headers.get('content-type') || '';
+    const result = await requestBrowserDownload(downloadUrl).catch(() => ({
+      error: 'Unable to start a browser download. Please try again.'
+    }));
+    downloadBtn.disabled = false;
+    updateDownloadButtonLabel();
 
-      if (!preCheck.ok || !/^(video|audio)\//i.test(contentType)) {
-        let errMsg = 'The download server could not send the video. Try again shortly.';
-        if (contentType.includes('application/json')) {
-          try {
-            const errData = await preCheck.json();
-            if (typeof errData?.error === 'string' && errData.error.trim()) errMsg = errData.error;
-          } catch {}
-        }
-        controller.abort();
-
-        downloadBtn.disabled = false;
-        downloadBtnText.textContent = origBtnText;
-
-        showDownloadError(errMsg);
-        return;
-      }
-
-      // Headers verified! Abort pre-check body transfer so server frees it, then hand off to browser download manager
-      controller.abort();
-
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.setAttribute('download', filename);
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-
-      downloadBtn.disabled = false;
-      downloadBtnText.textContent = origBtnText;
+    if (result.error) {
+      showDownloadError(result.error);
+    } else if (result.started) {
       downloadFeedback.dataset.state = 'success';
-
-      if (feedbackTitle && feedbackBody) {
-        feedbackTitle.textContent = '✓ Download Started in Browser';
-        feedbackBody.textContent = `Saving ${filename} directly to your browser's download manager with full sound.`;
-      }
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-      downloadBtn.disabled = false;
-      downloadBtnText.textContent = origBtnText;
-      const errMsg = 'Unable to connect to the media stream right now. Please try again in a moment.';
-      showDownloadError(errMsg);
+      feedbackTitle.textContent = 'Download sent to browser';
+      feedbackBody.textContent = 'Check your browser’s Downloads to see the file.';
+    } else {
+      feedbackTitle.textContent = 'Check your browser’s Downloads';
+      feedbackBody.textContent = 'The browser did not report whether the file started downloading.';
     }
+  }
+
+  function requestBrowserDownload(downloadUrl) {
+    return new Promise(resolve => {
+      const id = crypto.randomUUID().replace(/-/g, '');
+      const cookieName = `lvd_media_${id}`;
+      const url = new URL(downloadUrl, window.location.origin);
+      url.searchParams.set('browserDownload', id);
+
+      // Let the browser handle the attachment in one request. The same frame can display an API error.
+      const frame = document.createElement('iframe');
+      frame.name = cookieName;
+      frame.hidden = true;
+      frame.setAttribute('sandbox', 'allow-same-origin allow-downloads');
+      frame.setAttribute('title', 'File download');
+      let finished = false;
+
+      function finish(result) {
+        if (finished) return;
+        finished = true;
+        clearInterval(poll);
+        clearTimeout(deadline);
+        // Safari can still be handing the response to its Downloads manager.
+        if (!result.started) frame.remove();
+        resolve(result);
+      }
+
+      function checkReady() {
+        if (!document.cookie.split(/;\s*/).includes(`${cookieName}=ready`)) return false;
+        document.cookie = `${cookieName}=; Max-Age=0; Path=/; SameSite=Strict`;
+        finish({ started: true });
+        return true;
+      }
+
+      frame.addEventListener('load', () => {
+        if (finished || checkReady()) return;
+        const response = frame.contentDocument;
+        if (!response || response.URL === 'about:blank') return;
+        let message = 'The download server could not send the file. Try again shortly.';
+        try {
+          const { error } = JSON.parse(response.body?.textContent || '');
+          if (typeof error === 'string' && error.trim()) message = error;
+        } catch {}
+        finish({ error: message });
+      });
+
+      const poll = setInterval(checkReady, 250);
+      const deadline = setTimeout(() => finish({ started: false }), 105000);
+      document.body.appendChild(frame);
+
+      const link = document.createElement('a');
+      link.href = url.href;
+      link.target = frame.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
   }
 
   function showDownloadError(message) {

@@ -21,13 +21,12 @@ class YouTubeAdapter extends BaseAdapter {
     const isShorts = parsedUrl.pathname.startsWith('/shorts/');
     const metadata = { platform: 'YouTube', url };
 
-    const attempts = youtubeAttempts();
-    for (const args of attempts) {
+    for (const { args, startupTimeout } of youtubeAttempts()) {
       try {
         const { stdout } = await execFileAsync(config.ytdlpPath, [
           ...args, '--dump-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
           '--extractor-retries', '0', '--', url
-        ], { timeout: 24000 / attempts.length, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+        ], { timeout: startupTimeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
         const data = JSON.parse(stdout);
         const mediaFormats = (data.formats || []).filter(format =>
           format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'

@@ -251,6 +251,15 @@ class StreamService {
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.type(contentType);
       res.setHeader('Cache-Control', 'no-store');
+      const browserDownload = req.query.browserDownload;
+      if (req.method === 'GET' && typeof browserDownload === 'string' && /^[a-f0-9]{32}$/.test(browserDownload)) {
+        res.cookie(`lvd_media_${browserDownload}`, 'ready', {
+          maxAge: 120000,
+          path: '/',
+          sameSite: 'strict',
+          secure: req.secure
+        });
+      }
     };
     if (req.method === 'HEAD') {
       setDownloadHeaders();
@@ -261,7 +270,10 @@ class StreamService {
     const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
     const strategies = isYouTube
       ? youtubeAttempts()
-      : [['--impersonate', 'chrome'], ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)']];
+      : [
+          { args: ['--impersonate', 'chrome'], startupTimeout: 12000 },
+          { args: ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'], startupTimeout: 12000 }
+        ];
 
     const ffmpegArgs = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
     if (isAudioOnly) {
@@ -277,7 +289,8 @@ class StreamService {
     }
 
     let upstreamError = '';
-    for (const strategy of strategies) {
+    let configuredFailure;
+    for (const { args: strategy, startupTimeout } of strategies) {
       if (res.destroyed) return;
       const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
@@ -287,21 +300,24 @@ class StreamService {
       if (path.isAbsolute(config.ffmpegPath)) args.push('--ffmpeg-location', config.ffmpegPath);
       args.push('-o', '-', '--', url);
 
-      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, strategies.length > 1 ? 12000 : 24000);
+      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
       upstreamError += result;
       if (res.headersSent || res.destroyed) return;
-      if (isYouTube) logYouTubeFailure('download', strategy, result);
+      if (isYouTube) {
+        if (strategy.includes('--cookies')) configuredFailure = youtubeFailure(result);
+        logYouTubeFailure('download', strategy, result);
+      }
     }
 
     if (isYouTube) {
-      const code = youtubeFailure(upstreamError);
+      const code = configuredFailure === 'source_timeout' ? configuredFailure : youtubeFailure(upstreamError);
       const unavailable = code === 'source_unavailable' || code === 'quality_unavailable';
       const errors = {
         source_unavailable: 'This YouTube video is unavailable. Check that the link opens a public video.',
         quality_unavailable: 'This video does not have a downloadable stream at the selected quality. Choose another quality or Best available.',
-        source_verification_required: 'YouTube is asking our server to verify its session before downloading. Try again later.',
+        source_verification_required: 'YouTube requires verification before our server can download this video.',
         source_refused: 'YouTube refused the download request from our server. Try again later.',
-        source_timeout: 'YouTube took too long to send the media. Try again shortly.',
+        source_timeout: 'The media did not arrive before the server timed out. Try again shortly.',
         engine_configuration: 'The video download service is unavailable. Try again later.',
         extraction_failed: 'The server could not retrieve a playable stream from YouTube. Try again later.'
       };

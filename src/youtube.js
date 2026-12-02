@@ -17,7 +17,11 @@ function youtubeArgs(useCookies = true) {
 }
 
 function youtubeAttempts() {
-  return config.cookiesPath ? [youtubeArgs(false), youtubeArgs(true)] : [youtubeArgs(false)];
+  if (!config.cookiesPath) return [{ args: youtubeArgs(false), startupTimeout: 24000 }];
+  return [
+    { args: youtubeArgs(false), startupTimeout: 12000 },
+    { args: youtubeArgs(true), startupTimeout: 28000 }
+  ];
 }
 
 function youtubeFailure(details) {
