@@ -3,9 +3,40 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, youtubeAttempts, youtubeFailure, logYouTubeFailure } = require('../youtube');
+const { isYouTubeUrl, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
 
 const execFileAsync = promisify(execFile);
+
+function estimateReplaySize(video, streams, duration) {
+  if (!Number.isFinite(duration) || duration <= 0) return null;
+
+  // A playlist's advertised bitrate can be a peak. Use the selected file's size metadata.
+  const isDirectFile = video.protocol === 'https' || video.protocol === 'http';
+  let videoBytes = video.filesize || (isDirectFile && video.filesize_approx);
+  if (!Number.isFinite(videoBytes) || videoBytes <= 0) return null;
+  if (video.acodec && video.acodec !== 'none') {
+    // For a combined source file, account for replacing the original audio.
+    if (!(video.abr > 0)) return null;
+    videoBytes -= duration * video.abr * 1000 / 8;
+    if (videoBytes <= 0) return null;
+  }
+  const hasAudio = streams.some(stream => stream.acodec && stream.acodec !== 'none');
+  const audioBytes = hasAudio ? duration * config.replayAudioBitrateKbps * 1000 / 8 : 0;
+  return Math.round(videoBytes + audioBytes);
+}
+
+function selectedReplayFormats(data) {
+  const selectedFormats = new Map();
+  for (const [index, selection] of (data.requested_downloads || []).entries()) {
+    const streams = selection.requested_formats || [selection];
+    const video = streams.find(stream => stream.vcodec && stream.vcodec !== 'none');
+    if (!video) continue;
+    const tier = Math.min(video.width || video.height, video.height || video.width);
+    const formatId = index === 0 ? 'best' : `${tier}p`;
+    selectedFormats.set(formatId, { video, sizeBytes: estimateReplaySize(video, streams, data.duration) });
+  }
+  return selectedFormats;
+}
 
 class YouTubeAdapter extends BaseAdapter {
   constructor() {
@@ -25,7 +56,7 @@ class YouTubeAdapter extends BaseAdapter {
     for (const { args, startupTimeout } of youtubeAttempts()) {
       try {
         const { stdout } = await execFileAsync(config.ytdlpPath, [
-          ...args, '--dump-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
+          ...args, ...youtubeSizeInspectionArgs(), '--dump-single-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
           '--extractor-retries', '0', '--', url
         ], { timeout: startupTimeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
         const data = JSON.parse(stdout);
@@ -34,9 +65,10 @@ class YouTubeAdapter extends BaseAdapter {
         );
         if (mediaFormats.length === 0) throw new Error('No media formats returned');
 
-        const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
-          normalizeFormats(mediaFormats, data);
         const isLive = Boolean(data.is_live);
+        const selections = isLive ? undefined : selectedReplayFormats(data);
+        const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
+          normalizeFormats(mediaFormats, data, selections);
 
         return {
           ...metadata,

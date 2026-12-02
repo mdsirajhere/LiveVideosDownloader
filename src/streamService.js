@@ -2,7 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure } = require('./youtube');
+const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -22,16 +22,8 @@ function buildFormatSpec(formatId) {
 
 function formatArgs(formatId, { isYouTube, audioOnly }) {
   if (audioOnly) return ['-f', 'bestaudio/best'];
-  const tier = /^(\d+)p$/i.exec(formatId || '');
-  if (isYouTube && tier) {
-    const landscape = `[height=${tier[1]}][width>=?${tier[1]}]`;
-    const portrait = `[width=${tier[1]}][height>${tier[1]}]`;
-    return ['-f', `(bv*${landscape}/bv*${portrait})+ba/b${landscape}/b${portrait}`, '-S', 'vcodec:h264,acodec:aac'];
-  }
-  if (isYouTube && (!formatId || formatId === 'best')) {
-    return ['-f', 'bv*+ba/b', '-S', 'res,vcodec:h264,acodec:aac'];
-  }
-  return ['-f', buildFormatSpec(formatId)];
+  const youtubeFormat = isYouTube && youtubeReplayFormatArgs(formatId);
+  return youtubeFormat || ['-f', buildFormatSpec(formatId)];
 }
 
 class StreamService {
@@ -276,7 +268,7 @@ class StreamService {
     if (isMp3) {
       ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '320k', '-id3v2_version', '0', '-write_xing', '0', '-f', 'mp3', 'pipe:1');
     } else {
-      ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+      ffmpegArgs.push('-c:a', 'aac', '-b:a', `${config.replayAudioBitrateKbps}k`, '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
         '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
     }
 

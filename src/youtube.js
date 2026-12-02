@@ -1,5 +1,28 @@
 const config = require('./config');
 
+const replaySort = 'res,vcodec:h264,acodec:aac';
+const replayTiers = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+
+function youtubeReplayFormatSpec(formatId = 'best') {
+  if (formatId === 'best' || !formatId) return 'bv*+ba/b';
+  const tier = /^(\d+)p$/i.exec(formatId)?.[1];
+  if (!tier) return null;
+  const landscape = `[height=${tier}][width>=?${tier}]`;
+  const portrait = `[width=${tier}][height>${tier}]`;
+  return `(bv*${landscape}/bv*${portrait})+ba/b${landscape}/b${portrait}`;
+}
+
+function youtubeReplayFormatArgs(formatId) {
+  const spec = youtubeReplayFormatSpec(formatId);
+  return spec ? ['-f', spec, '-S', replaySort] : null;
+}
+
+function youtubeSizeInspectionArgs() {
+  const formatIds = ['best', ...replayTiers.map(tier => `${tier}p`)];
+  const selectors = formatIds.map(id => `(${youtubeReplayFormatSpec(id)})`).join(',');
+  return ['-f', selectors, '-S', replaySort];
+}
+
 function isYouTubeUrl(url) {
   try {
     const { hostname } = new URL(url);
@@ -42,4 +65,12 @@ function logYouTubeFailure(operation, args, details) {
   console.warn(`[YouTube ${operation}] ${session}: ${youtubeFailure(details)}${safeMessage ? ` (${safeMessage})` : ''}`);
 }
 
-module.exports = { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure };
+module.exports = {
+  isYouTubeUrl,
+  youtubeArgs,
+  youtubeAttempts,
+  youtubeFailure,
+  logYouTubeFailure,
+  youtubeReplayFormatArgs,
+  youtubeSizeInspectionArgs
+};

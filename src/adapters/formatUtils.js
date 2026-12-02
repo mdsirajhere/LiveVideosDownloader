@@ -26,7 +26,7 @@ function formatDuration(totalSeconds) {
 /**
  * Normalizes raw platform formats into a unified list of resolutions up to 4K
  */
-function normalizeFormats(rawFormats = [], rootData = {}) {
+function normalizeFormats(rawFormats = [], rootData = {}, selections) {
   const seen = new Set();
   const formats = [];
 
@@ -101,21 +101,23 @@ function normalizeFormats(rawFormats = [], rootData = {}) {
 
   const sortedFormats = [...rawFormats].sort((a, b) => getTier(b) - getTier(a));
 
-  for (const f of sortedFormats) {
+  for (const candidate of sortedFormats) {
     // Skip storyboards, thumbnail sprites, mhtml, and audio-only streams (audio handled in Audio tab)
-    if (f.format_id && (f.format_id.startsWith('sb') || f.ext === 'mhtml' || f.format_note === 'storyboard' || f.protocol === 'mhtml')) {
+    if (candidate.format_id && (candidate.format_id.startsWith('sb') || candidate.ext === 'mhtml' || candidate.format_note === 'storyboard' || candidate.protocol === 'mhtml')) {
       continue;
     }
-    if (f.vcodec === 'none' || f.resolution === 'audio only') {
+    if (candidate.vcodec === 'none' || candidate.resolution === 'audio only') {
       continue;
     }
 
-    const width = f.width || rootWidth || 0;
-    const height = f.height || rootHeight || 0;
-    const tier = getTier(f);
-
+    const tier = getTier(candidate);
     if (tier === 0) continue;
 
+    const key = `${tier}p`;
+    const selection = selections?.get(key);
+    const f = selection?.video || candidate;
+    const width = f.width || rootWidth || 0;
+    const height = f.height || rootHeight || 0;
     const isVertical = (height > width && width > 0) || isRootVertical;
 
     // Standardized Resolution Label (Up to 4K)
@@ -125,16 +127,18 @@ function normalizeFormats(rawFormats = [], rootData = {}) {
     else if (tier >= 1080) resLabel = '1080p Full HD';
     else if (tier >= 720) resLabel = '720p HD';
 
-    const key = `${tier}p`;
     if (!seen.has(key)) {
       seen.add(key);
 
-      let sizeBytes = f.filesize || f.filesize_approx || null;
-      if (!sizeBytes && f.tbr && rootData.duration) {
-        sizeBytes = Math.round((f.tbr * 1000 / 8) * rootData.duration);
-      }
-      if (sizeBytes && f.vcodec !== 'none' && (f.acodec === 'none' || !f.acodec) && bestAudioSize > 0) {
-        sizeBytes += bestAudioSize;
+      let sizeBytes = selection?.sizeBytes ?? null;
+      if (!selections) {
+        sizeBytes = f.filesize || f.filesize_approx || null;
+        if (!sizeBytes && f.tbr && rootData.duration) {
+          sizeBytes = Math.round((f.tbr * 1000 / 8) * rootData.duration);
+        }
+        if (sizeBytes && f.vcodec !== 'none' && (f.acodec === 'none' || !f.acodec) && bestAudioSize > 0) {
+          sizeBytes += bestAudioSize;
+        }
       }
 
       const sizeFormatted = formatBytes(sizeBytes);
@@ -180,6 +184,7 @@ function normalizeFormats(rawFormats = [], rootData = {}) {
     const w = rootWidth || (isRootVertical ? 1080 : 1920);
     const h = rootHeight || (isRootVertical ? 1920 : 1080);
     const dimText = isRootVertical ? ` (${w}x${h} Vertical)` : ` (${w}x${h})`;
+    const sizeBytes = selections ? selections.get('best')?.sizeBytes ?? null : rootData.filesize || rootData.filesize_approx || null;
 
     formats.push({
       formatId: 'best',
@@ -190,37 +195,42 @@ function normalizeFormats(rawFormats = [], rootData = {}) {
       resolution: fallbackRes,
       ext: 'mp4',
       hasAudio: hasAudioInSource,
-      filesizeApprox: rootData.filesize || rootData.filesize_approx || null,
-      filesizeFormatted: formatBytes(rootData.filesize || rootData.filesize_approx),
+      filesizeApprox: sizeBytes,
+      filesizeFormatted: formatBytes(sizeBytes),
       label: `${fallbackRes}${dimText} (${hasAudioInSource ? 'Video + Audio' : 'Video (Silent Source)'})`
     });
   }
 
   // Create "Best Available" top option
   const finalFormats = [];
-  const topFormat = formats.find(f => f.formatId !== 'audio_only') || formats[0];
+  const bestSelection = selections?.get('best');
+  const bestTier = bestSelection && getTier(bestSelection.video);
+  const topFormat = formats.find(f => f.tier === bestTier) || formats.find(f => f.formatId !== 'audio_only') || formats[0];
+  const bestSize = selections ? bestSelection?.sizeBytes ?? null : topFormat?.filesizeApprox ?? null;
+  const bestSizeFormatted = formatBytes(bestSize);
 
   if (formats.length > 0 && topFormat) {
     const topResName = topFormat.resolution;
-    const topDim = (topFormat.width && topFormat.height)
-      ? (topFormat.isVertical ? ` [${topFormat.width}x${topFormat.height} Vertical]` : ` [${topFormat.width}x${topFormat.height}]`)
+    const width = bestSelection?.video.width || topFormat.width;
+    const height = bestSelection?.video.height || topFormat.height;
+    const isVertical = bestSelection ? height > width && width > 0 : topFormat.isVertical;
+    const topDim = (width && height)
+      ? (isVertical ? ` [${width}x${height} Vertical]` : ` [${width}x${height}]`)
       : '';
-    const topSizeFormatted = topFormat.filesizeFormatted;
-
     finalFormats.push({
       formatId: 'best',
-      height: topFormat.height,
-      width: topFormat.width,
+      height,
+      width,
       tier: topFormat.tier,
-      isVertical: topFormat.isVertical,
+      isVertical,
       resolution: `Best Available (${topResName})`,
-      fps: topFormat.fps || 60,
+      fps: bestSelection?.video.fps || topFormat.fps || 60,
       ext: 'mp4',
       hasAudio: hasAudioInSource,
-      filesizeApprox: topFormat.filesizeApprox,
-      filesizeFormatted: topSizeFormatted,
-      label: topSizeFormatted
-        ? `Best Available (${topResName}${topDim}) — ~${topSizeFormatted}`
+      filesizeApprox: bestSize,
+      filesizeFormatted: bestSizeFormatted,
+      label: bestSizeFormatted
+        ? `Best Available (${topResName}${topDim}) — ~${bestSizeFormatted}`
         : `Best Available (${topResName}${topDim})`
     });
     finalFormats.push(...formats);
@@ -231,8 +241,8 @@ function normalizeFormats(rawFormats = [], rootData = {}) {
     isVertical: isRootVertical || (topFormat ? topFormat.isVertical : false),
     hasAudio: hasAudioInSource,
     audioNotice: hasAudioInSource ? 'Includes high-fidelity sound' : 'No audio in source',
-    estimatedSize: topFormat ? topFormat.filesizeApprox : null,
-    estimatedSizeFormatted: topFormat ? topFormat.filesizeFormatted : null
+    estimatedSize: bestSize,
+    estimatedSizeFormatted: bestSizeFormatted
   };
 }
 
