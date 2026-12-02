@@ -27,7 +27,7 @@ class YouTubeAdapter extends BaseAdapter {
         const { stdout } = await execFileAsync(config.ytdlpPath, [
           ...args, '--dump-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
           '--extractor-retries', '0', '--', url
-        ], { timeout: 16000 / attempts.length, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+        ], { timeout: 24000 / attempts.length, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
         const data = JSON.parse(stdout);
         const mediaFormats = (data.formats || []).filter(format =>
           format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'

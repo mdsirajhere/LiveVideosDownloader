@@ -1,0 +1,1 @@
+Mediabunny 1.66.5 is bundled unmodified from the npm release under Mozilla Public License 2.0. The corresponding source is available at https://github.com/Vanilagy/mediabunny/tree/v1.66.5. See Mediabunny-LICENSE.txt.

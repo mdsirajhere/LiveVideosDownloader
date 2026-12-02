@@ -170,6 +170,7 @@ document.addEventListener('DOMContentLoaded', () => {
       hideStatus();
       currentMetadata = data;
       renderResult(data);
+      void addCompanionQualities(data);
 
     } catch (err) {
       resetInspectButton();
@@ -182,6 +183,53 @@ document.addEventListener('DOMContentLoaded', () => {
     inspectBtn.disabled = false;
     inspectSpinner.classList.add('hidden');
     inspectBtnText.textContent = 'Get video';
+  }
+
+  function hasCompanion() {
+    return document.documentElement.getAttribute('data-lvd-ext') === '1' || window.__LVD_EXTENSION__;
+  }
+
+  function requestCompanion(type, fields) {
+    return new Promise(resolve => {
+      const requestId = crypto.randomUUID();
+      function finish(result) {
+        window.removeEventListener('message', receive);
+        clearTimeout(timer);
+        resolve(result);
+      }
+      function receive(event) {
+        if (event.source === window && event.origin === window.location.origin &&
+            event.data?.type === `${type}_RESULT` && event.data.requestId === requestId) finish(event.data);
+      }
+      const timer = setTimeout(() => finish({ ok: false }), 15000);
+      window.addEventListener('message', receive);
+      window.postMessage({ type, requestId, ...fields }, window.location.origin);
+    });
+  }
+
+  async function addCompanionQualities(data) {
+    if (data.platform !== 'YouTube' || data.status !== 'unverified' || !hasCompanion()) return;
+    const result = await requestCompanion('LVD_EXT_FORMATS', { url: data.url }).catch(() => null);
+    if (!result?.ok || !Array.isArray(result.formats) || currentMetadata !== data || resultCard.classList.contains('hidden')) return;
+
+    const resolutions = { 2160: '2160p 4K', 1440: '1440p QHD', 1080: '1080p Full HD', 720: '720p HD' };
+    const qualities = result.formats.filter(format => {
+      const { tier, width, height, formatId } = format || {};
+      return Number.isInteger(tier) && tier > 0 && tier <= 2160 && tier === Math.min(width, height) && formatId === `${tier}p`;
+    });
+    if (qualities.length === 0) return;
+    const companionFormats = qualities.sort((a, b) => b.tier - a.tier).map(format => {
+      const resolution = resolutions[format.tier] || format.formatId;
+      return { ...format, resolution, label: `${resolution} (${format.width}x${format.height})`, companionOnly: true };
+    });
+    data.formats = [...(data.formats || []), ...companionFormats];
+    resultStatePill.textContent = 'Quality options available in companion';
+    if (currentMode === 'video') {
+      const selected = formatSelect.value;
+      populateVideoFormats();
+      formatSelect.value = selected;
+      updateDownloadButtonLabel();
+    }
   }
 
   // =========================================================================
@@ -362,6 +410,7 @@ document.addEventListener('DOMContentLoaded', () => {
         opt.textContent = f.label || `${resLabel}${sizeTag} — ${audioNote}`;
         opt.setAttribute('data-res', resLabel);
         opt.setAttribute('data-size', f.filesizeApprox || 0);
+        if (f.companionOnly) opt.dataset.companionOnly = 'true';
         formatSelect.appendChild(opt);
       });
     } else {
@@ -407,6 +456,10 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateDownloadButtonLabel() {
     if (!currentMetadata) return;
     const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
+    const opt = formatSelect.selectedOptions[0];
+    const browserOnly = currentMode === 'video' && opt?.dataset.companionOnly === 'true';
+    copyLinkBtn.disabled = browserOnly;
+    copyLinkBtn.title = browserOnly ? 'This quality downloads through the companion on this browser.' : 'Copy direct download link to clipboard';
 
     // If live broadcast
     if (currentMetadata.isLive || currentMetadata.status === 'live') {
@@ -414,7 +467,6 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const opt = formatSelect.selectedOptions[0];
     const resText = opt ? (opt.getAttribute('data-res') || opt.textContent.split('—')[0].trim()) : 'HD';
     const hasAudio = getActiveHasAudio();
 
@@ -560,7 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (feedbackTitle && feedbackBody) {
       if (is4K) {
         feedbackTitle.textContent = 'Preparing 4K Download...';
-        feedbackBody.textContent = 'Merging 4K video (3840x2160) + high-fidelity audio with FFmpeg. 4K files have ultra-high resolution and may take a moment to assemble.';
+        feedbackBody.textContent = 'Combining 4K video and audio. This may take a moment.';
       } else if (isAudio) {
         feedbackTitle.textContent = 'Extracting audio track...';
         feedbackBody.textContent = 'Converting and streaming synchronized audio directly to your browser download manager.';
@@ -578,46 +630,26 @@ document.addEventListener('DOMContentLoaded', () => {
     const ext = isAudio ? (formatSelect.value === 'mp3_320' ? 'mp3' : 'm4a') : 'mp4';
     const filename = `${(currentMetadata.title || 'download').replace(/[^a-zA-Z0-9_\-]/g, '_')}.${ext}`;
 
-    // The companion only supports its default video format and untrimmed downloads.
-    const hasExtension = document.documentElement.getAttribute('data-lvd-ext') === '1' || window.__LVD_EXTENSION__;
     const params = new URL(downloadUrl, window.location.origin).searchParams;
-    if (hasExtension && currentMetadata.platform === 'YouTube' &&
-        !isAudio && params.get('formatId') === 'best' && !params.has('startTime') && !params.has('endTime')) {
-      try {
-        const extResult = await new Promise((resolveExt) => {
-          const requestId = 'lvd_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-          const timer = setTimeout(() => {
-            window.removeEventListener('message', onMsg);
-            resolveExt({ ok: false, error: 'Extension timeout' });
-          }, 15000);
-          function onMsg(event) {
-            if (event.source === window && event.data && event.data.type === 'LVD_EXT_DOWNLOAD_RESULT' && event.data.requestId === requestId) {
-              clearTimeout(timer);
-              window.removeEventListener('message', onMsg);
-              resolveExt(event.data);
-            }
-          }
-          window.addEventListener('message', onMsg);
-          window.postMessage({
-            type: 'LVD_EXT_DOWNLOAD',
-            requestId,
-            url: currentMetadata.url,
-            title: currentMetadata.title,
-            audioOnly: isAudio
-          }, '*');
-        });
-
-        if (extResult && extResult.ok) {
-          downloadBtn.disabled = false;
-          downloadBtnText.textContent = origBtnText;
-          downloadFeedback.dataset.state = 'success';
-          if (feedbackTitle && feedbackBody) {
-            feedbackTitle.textContent = '✓ Download Started via Companion Extension';
-            feedbackBody.textContent = `Saving ${extResult.filename || filename} through the companion extension.`;
-          }
-          return;
+    const formatId = params.get('formatId');
+    const companionQuality = opt?.dataset.companionOnly === 'true';
+    if (hasCompanion() && currentMetadata.platform === 'YouTube' &&
+        !isAudio && (formatId === 'best' || companionQuality) && !params.has('startTime') && !params.has('endTime')) {
+      const result = await requestCompanion('LVD_EXT_DOWNLOAD', {
+        url: currentMetadata.url, title: currentMetadata.title, audioOnly: false, formatId
+      }).catch(() => null);
+      if (result?.ok) {
+        downloadBtn.disabled = false;
+        downloadBtnText.textContent = origBtnText;
+        downloadFeedback.dataset.state = result.preparing ? 'pending' : 'success';
+        if (feedbackTitle && feedbackBody) {
+          feedbackTitle.textContent = result.preparing ? 'Preparing MP4 in companion' : '✓ Download Started via Companion Extension';
+          feedbackBody.textContent = result.preparing
+            ? 'The companion tab will save the file after combining video and audio.'
+            : `Saving ${result.filename || filename} through the companion extension.`;
         }
-      } catch {}
+        return;
+      }
     }
 
     const controller = new AbortController();

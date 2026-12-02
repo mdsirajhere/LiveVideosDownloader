@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Live Video Downloader Companion",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Download YouTube, Instagram, TikTok, X & Twitch videos using your own browser session — zero bot blocks.",
   "permissions": [
     "activeTab",

@@ -23,9 +23,13 @@ function buildFormatSpec(formatId) {
 function formatArgs(formatId, { isYouTube, audioOnly }) {
   if (audioOnly) return ['-f', 'bestaudio/best'];
   const tier = /^(\d+)p$/i.exec(formatId || '');
-  if (isYouTube && (tier || !formatId || formatId === 'best')) {
-    const resolution = tier ? `res:${tier[1]}` : 'res';
-    return ['-f', 'bv*+ba/b', '-S', `${resolution},vcodec:h264,acodec:aac`];
+  if (isYouTube && tier) {
+    const landscape = `[height=${tier[1]}][width>=?${tier[1]}]`;
+    const portrait = `[width=${tier[1]}][height>${tier[1]}]`;
+    return ['-f', `(bv*${landscape}/bv*${portrait})+ba/b${landscape}/b${portrait}`, '-S', 'vcodec:h264,acodec:aac'];
+  }
+  if (isYouTube && (!formatId || formatId === 'best')) {
+    return ['-f', 'bv*+ba/b', '-S', 'res,vcodec:h264,acodec:aac'];
   }
   return ['-f', buildFormatSpec(formatId)];
 }
@@ -291,9 +295,10 @@ class StreamService {
 
     if (isYouTube) {
       const code = youtubeFailure(upstreamError);
-      const unavailable = code === 'source_unavailable';
+      const unavailable = code === 'source_unavailable' || code === 'quality_unavailable';
       const errors = {
         source_unavailable: 'This YouTube video is unavailable. Check that the link opens a public video.',
+        quality_unavailable: 'This video does not have a downloadable stream at the selected quality. Choose another quality or Best available.',
         source_verification_required: 'YouTube is asking our server to verify its session before downloading. Try again later.',
         source_refused: 'YouTube refused the download request from our server. Try again later.',
         source_timeout: 'YouTube took too long to send the media. Try again shortly.',

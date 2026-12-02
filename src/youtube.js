@@ -22,6 +22,7 @@ function youtubeAttempts() {
 
 function youtubeFailure(details) {
   if (/video is unavailable|private video|has been removed|unsupported url/i.test(details)) return 'source_unavailable';
+  if (/requested format is not available/i.test(details)) return 'quality_unavailable';
   if (/not a bot|confirm your identity/i.test(details)) return 'source_verification_required';
   if (/(?:HTTP Error|Server returned) (?:403|429)|too many requests/i.test(details)) return 'source_refused';
   if (/startup timeout|timed? out|ETIMEDOUT/i.test(details)) return 'source_timeout';

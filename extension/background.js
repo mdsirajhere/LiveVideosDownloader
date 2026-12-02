@@ -1,6 +1,16 @@
 function extractYouTubeId(url) {
-  const m = String(url || '').match(/(?:youtube\.com\/(?:watch\?.*v=|shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-  return m ? m[1] : null;
+  try {
+    const { protocol, hostname, pathname, searchParams } = new URL(url);
+    if (!['https:', 'http:'].includes(protocol)) return null;
+    let id;
+    if (hostname === 'youtu.be') id = pathname.split('/')[1];
+    else if (hostname === 'youtube.com' || hostname.endsWith('.youtube.com')) {
+      id = pathname === '/watch' ? searchParams.get('v') : pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1];
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(id || '') ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeFilename(name, ext) {
@@ -8,22 +18,24 @@ function sanitizeFilename(name, ext) {
   return `${clean || 'video'}.${ext}`;
 }
 
-async function verifyStreamUrl(streamUrl) {
+async function verifyStreamUrl(streamUrl, signal) {
   try {
     const r = await fetch(streamUrl, {
-      headers: { 'Range': 'bytes=0-1023' }
+      headers: { 'Range': 'bytes=0-1023' }, signal
     });
     const ct = (r.headers.get('content-type') || '').toLowerCase();
     // Must be 200 or 206 and actually video/audio (never text/plain or text/html 403 pages)
-    return (r.status === 200 || r.status === 206) && (ct.includes('video/') || ct.includes('audio/') || ct.includes('octet-stream'));
+    const isMedia = (r.status === 200 || r.status === 206) && (ct.includes('video/') || ct.includes('audio/') || ct.includes('octet-stream'));
+    r.body?.cancel().catch(() => {});
+    return isMedia;
   } catch {
     return false;
   }
 }
 
-async function resolveYouTubeDirect(videoId, audioOnly = false) {
+async function* getYouTubePlayers(videoId, signal) {
   const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
-    credentials: 'include'
+    credentials: 'include', signal
   });
   const html = await watchRes.text();
   const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
@@ -40,9 +52,11 @@ async function resolveYouTubeDirect(videoId, audioOnly = false) {
   ];
 
   for (const attempt of attempts) {
+    if (signal?.aborted) return;
     try {
       const resp = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`, {
         method: 'POST',
+        signal,
         credentials: attempt.creds,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -52,35 +66,142 @@ async function resolveYouTubeDirect(videoId, audioOnly = false) {
       });
       if (!resp.ok) continue;
       const data = await resp.json();
-      const sd = data && data.streamingData;
-      if (!sd) continue;
-
-      const candidates = audioOnly
-        ? [
-            ...(sd.adaptiveFormats || []).filter(f => f.url && (f.mimeType || '').includes('audio/mp4')),
-            ...(sd.formats || []).filter(f => f.url)
-          ]
-        : (sd.formats || []).filter(f => f.url);
-
-      for (const fmt of candidates) {
-        const valid = await verifyStreamUrl(fmt.url);
-        if (valid) {
-          const isAudio = (fmt.mimeType || '').includes('audio/mp4');
-          const isWebm = (fmt.mimeType || '').includes('webm');
-          return {
-            url: fmt.url,
-            ext: audioOnly && isAudio ? 'm4a' : (isWebm ? 'webm' : 'mp4'),
-            title: data.videoDetails?.title || 'youtube_video'
-          };
-        }
-      }
+      if (data?.streamingData) yield data;
     } catch {}
+  }
+}
+
+async function resolveYouTubeDirect(videoId, audioOnly = false) {
+  for await (const data of getYouTubePlayers(videoId)) {
+    const sd = data.streamingData;
+    const combined = (sd.formats || []).filter(f => f.url);
+    const candidates = audioOnly
+      ? [...(sd.adaptiveFormats || []).filter(f => f.url && (f.mimeType || '').includes('audio/mp4')), ...combined]
+      : combined;
+    for (const fmt of candidates) {
+      if (await verifyStreamUrl(fmt.url)) {
+        const isAudio = (fmt.mimeType || '').includes('audio/mp4');
+        const isWebm = (fmt.mimeType || '').includes('webm');
+        return {
+          url: fmt.url,
+          ext: audioOnly && isAudio ? 'm4a' : (isWebm ? 'webm' : 'mp4'),
+          title: data.videoDetails?.title || 'youtube_video'
+        };
+      }
+    }
   }
 
   throw new Error('YouTube returned 403 / no playable direct stream URL for this video.');
 }
 
+const qualityCache = new Map();
+const qualityJobs = new Map();
+
+function isYouTubeMediaUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && (parsed.hostname === 'googlevideo.com' || parsed.hostname.endsWith('.googlevideo.com'));
+  } catch {
+    return false;
+  }
+}
+
+async function inspectYouTubeQualities(videoId) {
+  const now = Date.now();
+  const cached = qualityCache.get(videoId);
+  if (cached?.expiresAt > now) return cached;
+
+  const formats = new Map();
+  const signal = AbortSignal.timeout(10000);
+  let title = 'youtube_video';
+  for await (const { streamingData, videoDetails } of getYouTubePlayers(videoId, signal)) {
+    if (videoDetails?.isLiveContent) continue;
+    title = videoDetails?.title || title;
+    const adaptive = (streamingData.adaptiveFormats || []).filter(f => isYouTubeMediaUrl(f.url));
+    const audioCandidates = adaptive.filter(f => /^audio\/mp4;.*mp4a/i.test(f.mimeType || ''));
+    const audio = (await Promise.all(audioCandidates.slice(0, 2).map(async f =>
+      await verifyStreamUrl(f.url, signal) ? f : null))).find(Boolean);
+    const combined = (streamingData.formats || []).filter(f => isYouTubeMediaUrl(f.url) && /^video\/mp4\b/i.test(f.mimeType || ''));
+    const videoCandidates = audio
+      ? [...combined, ...adaptive.filter(f =>
+        /^video\/mp4;.*(?:avc1|av01|vp09|hvc1|hev1)/i.test(f.mimeType || '') ||
+        /^video\/webm;.*(?:vp0?9|av01)/i.test(f.mimeType || ''))]
+      : combined;
+    const candidatesByTier = new Map();
+    for (const f of videoCandidates) {
+      const tier = Math.min(f.width, f.height);
+      const formatId = `${tier}p`;
+      if (!Number.isInteger(tier) || tier <= 0 || tier > 2160 || formats.has(formatId)) continue;
+      const variants = candidatesByTier.get(formatId) || [];
+      variants.push({ formatId, width: f.width, height: f.height, tier, videoUrl: f.url,
+        audioUrl: combined.includes(f) ? null : audio.url });
+      candidatesByTier.set(formatId, variants);
+    }
+    await Promise.all([...candidatesByTier.entries()].map(async ([formatId, variants]) => {
+      for (const candidate of variants.slice(0, 3)) {
+        if (!await verifyStreamUrl(candidate.videoUrl, signal)) continue;
+        formats.set(formatId, candidate);
+        break;
+      }
+    }));
+    if (formats.has('2160p')) break;
+  }
+  const result = { formats, title, expiresAt: Date.now() + 180000 };
+  if (formats.size > 0) {
+    if (qualityCache.size >= 12) qualityCache.delete(qualityCache.keys().next().value);
+    qualityCache.set(videoId, result);
+  }
+  return result;
+}
+
+async function startQualityDownload(videoId, formatId, title) {
+  const media = await inspectYouTubeQualities(videoId);
+  const format = media.formats.get(formatId);
+  if (!format) throw new Error('This quality is no longer available through the companion.');
+  const filename = sanitizeFilename(title || media.title, 'mp4').replace(/\.mp4$/, ` (${formatId}).mp4`);
+  if (!format.audioUrl) {
+    const downloadId = await chrome.downloads.download({ url: format.videoUrl, filename, saveAs: false });
+    return { ok: true, filename, downloadId };
+  }
+
+  const jobId = crypto.randomUUID();
+  for (const [id, job] of qualityJobs) {
+    if (job.expiresAt < Date.now()) qualityJobs.delete(id);
+  }
+  qualityJobs.set(jobId, { format, filename, expiresAt: Date.now() + 30000 });
+  try {
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`mux.html#${jobId}`) });
+    return { ok: true, preparing: true, filename };
+  } catch (err) {
+    qualityJobs.delete(jobId);
+    throw err;
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.action === 'takeYouTubeQualityJob') {
+    if (sender.url?.split('#')[0] !== chrome.runtime.getURL('mux.html')) return false;
+    const job = qualityJobs.get(msg.jobId);
+    qualityJobs.delete(msg.jobId);
+    sendResponse(job?.expiresAt > Date.now() ? job : null);
+    return false;
+  }
+
+  if (msg?.action === 'inspectYouTubeQualities' || (msg?.action === 'downloadYouTube' && msg.formatId && msg.formatId !== 'best')) {
+    const videoId = extractYouTubeId(msg.url);
+    if (!videoId) {
+      sendResponse({ ok: false, error: 'Invalid YouTube URL.' });
+      return false;
+    }
+    const request = msg.action === 'inspectYouTubeQualities'
+      ? inspectYouTubeQualities(videoId).then(({ formats }) => ({
+        ok: true, formats: [...formats.values()].map(({ formatId, width, height, tier }) => ({ formatId, width, height, tier }))
+      }))
+      : startQualityDownload(videoId, msg.formatId, msg.title);
+    request.then(sendResponse, err => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
   if (msg && msg.action === 'downloadYouTube') {
     const videoId = extractYouTubeId(msg.url);
     if (!videoId) {
