@@ -3,7 +3,8 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
+const { isYouTubeUrl, youtubeAttempts, youtubeFailure, preferredYouTubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
+const { getReplay, rememberReplay } = require('../youtubeReplayCache');
 
 const execFileAsync = promisify(execFile);
 
@@ -33,7 +34,7 @@ function selectedReplayFormats(data) {
     if (!video) continue;
     const tier = Math.min(video.width || video.height, video.height || video.width);
     const formatId = index === 0 ? 'best' : `${tier}p`;
-    selectedFormats.set(formatId, { video, sizeBytes: estimateReplaySize(video, streams, data.duration) });
+    selectedFormats.set(formatId, { video, streams, sizeBytes: estimateReplaySize(video, streams, data.duration) });
   }
   return selectedFormats;
 }
@@ -48,6 +49,9 @@ class YouTubeAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
+    const replay = getReplay(url);
+    if (replay) return replay.metadata;
+
     const parsedUrl = new URL(url);
     const isShorts = parsedUrl.pathname.startsWith('/shorts/');
     const metadata = { platform: 'YouTube', url };
@@ -70,7 +74,7 @@ class YouTubeAdapter extends BaseAdapter {
         const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
           normalizeFormats(mediaFormats, data, selections);
 
-        return {
+        const result = {
           ...metadata,
           id: data.id,
           title: data.title || 'YouTube Broadcast',
@@ -90,10 +94,13 @@ class YouTubeAdapter extends BaseAdapter {
           recordingNotice: isLive ? 'Recording starts from the current point in the live broadcast.' : null,
           verified: true
         };
+        if (!isLive && data.live_status !== 'is_upcoming') rememberReplay(url, data, result, selections);
+        return result;
       } catch (err) {
         const details = err.killed ? 'startup timeout' : (err.stderr || err.message);
-        failureCode = youtubeFailure(details);
-        if (failureCode === 'source_unavailable') {
+        const code = youtubeFailure(details);
+        failureCode = preferredYouTubeFailure(failureCode, code);
+        if (code === 'source_unavailable') {
           return {
             ...metadata,
             status: 'restricted',

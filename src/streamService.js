@@ -1,8 +1,10 @@
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('node:os');
 const path = require('path');
 const config = require('./config');
-const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
+const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, preferredYouTubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
+const { getReplay } = require('./youtubeReplayCache');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -258,6 +260,10 @@ class StreamService {
           { args: ['--impersonate', 'chrome'], startupTimeout: 12000 },
           { args: ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'], startupTimeout: 12000 }
         ];
+    const prepared = isYouTube && !isAudioOnly && getReplay(url)?.downloads.get((formatId || 'best').toLowerCase());
+    if (prepared) {
+      strategies.unshift({ args: youtubeArgs(false), startupTimeout: 8000, info: JSON.stringify(prepared) });
+    }
 
     const ffmpegArgs = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
     if (isAudioOnly) {
@@ -273,28 +279,39 @@ class StreamService {
     }
 
     let upstreamError = '';
-    let configuredFailure;
-    for (const { args: strategy, startupTimeout } of strategies) {
+    let failureCode;
+    for (const { args: strategy, startupTimeout, info } of strategies) {
       if (res.destroyed) return;
+      const useNativePlaylist = isYouTube && !isAudioOnly && !startTime && !endTime &&
+        (!info || prepared.formats.some(format => format.protocol.startsWith('m3u8')));
       const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
       if (!isAudioOnly) args.push('--merge-output-format', 'mkv');
-      if (isYouTube) args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
+      if (isYouTube) {
+        args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
+        if (useNativePlaylist) {
+          args.push('--downloader', 'm3u8:native', '--hls-use-mpegts');
+        }
+      }
       if (startTime || endTime) args.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
       if (path.isAbsolute(config.ffmpegPath)) args.push('--ffmpeg-location', config.ffmpegPath);
-      args.push('-o', '-', '--', url);
+      args.push('-o', '-');
+      if (info) args.push('--load-info-json', '-');
+      else args.push('--', url);
 
-      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
+      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, {
+        startupTimeout, info, useNativePlaylist
+      });
       upstreamError += result;
       if (res.headersSent || res.destroyed) return;
       if (isYouTube) {
-        if (strategy.includes('--cookies')) configuredFailure = youtubeFailure(result);
-        logYouTubeFailure('download', strategy, result);
+        if (!info) failureCode = preferredYouTubeFailure(failureCode, youtubeFailure(result));
+        logYouTubeFailure(info ? 'cached download' : 'download', strategy, result);
       }
     }
 
     if (isYouTube) {
-      const code = configuredFailure === 'source_timeout' ? configuredFailure : youtubeFailure(upstreamError);
+      const code = failureCode || 'extraction_failed';
       const unavailable = code === 'source_unavailable' || code === 'quality_unavailable';
       const errors = {
         source_unavailable: 'This YouTube video is unavailable. Check that the link opens a public video.',
@@ -493,11 +510,18 @@ class StreamService {
 }
 
 
-function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout) {
+async function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, { startupTimeout, info, useNativePlaylist }) {
+  // Native HLS may write temporary fragments even when its media output goes to stdout.
+  const cwd = useNativePlaylist ? await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lvd-hls-')) : undefined;
+  if (res.destroyed) {
+    if (cwd) await fs.promises.rm(cwd, { recursive: true, force: true });
+    return 'client disconnected';
+  }
   return new Promise((resolve) => {
     // yt-dlp can start its own FFmpeg process. Stop the whole process group when the client leaves.
     const detached = process.platform !== 'win32';
-    const source = spawn(config.ytdlpPath, args, { detached });
+    const source = spawn(config.ytdlpPath, args, { detached, cwd });
+    if (cwd) source.once('close', () => fs.rm(cwd, { recursive: true, force: true }, () => {}));
     const muxer = spawn(config.ffmpegPath, ffmpegArgs);
     const exitCodes = new Map();
     let pending = Buffer.alloc(0);
@@ -565,6 +589,10 @@ function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTi
 
     muxer.stdout.on('data', startResponse);
     source.stdout.pipe(muxer.stdin);
+    if (info) {
+      source.stdin.on('error', () => {});
+      source.stdin.end(info);
+    }
   });
 }
 

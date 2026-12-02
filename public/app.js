@@ -409,7 +409,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function populateVideoFormats() {
     formatSelect.innerHTML = '';
     const formats = getActiveFormats();
-    const hasAudio = getActiveHasAudio();
 
     if (formats && formats.length > 0) {
       formats.forEach(f => {
@@ -417,8 +416,7 @@ document.addEventListener('DOMContentLoaded', () => {
         opt.value = f.formatId;
         const sizeTag = f.filesizeFormatted ? ` (~${f.filesizeFormatted})` : '';
         const resLabel = f.resolution || 'HD';
-        const audioNote = (f.hasAudio === false || !hasAudio) ? 'Video only (Silent source)' : 'Includes audio';
-        opt.textContent = f.label || `${resLabel}${sizeTag} — ${audioNote}`;
+        opt.textContent = f.label || `${resLabel}${sizeTag}`;
         opt.setAttribute('data-res', resLabel);
         opt.setAttribute('data-size', f.filesizeApprox || 0);
         if (f.companionOnly) opt.dataset.companionOnly = 'true';
@@ -427,7 +425,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       const opt = document.createElement('option');
       opt.value = 'best';
-      opt.textContent = `Best Available (MP4) — ${hasAudio ? 'Includes audio' : 'Silent source'}`;
+      opt.textContent = 'Best Available (MP4)';
       opt.setAttribute('data-res', 'Best Available');
       formatSelect.appendChild(opt);
     }
