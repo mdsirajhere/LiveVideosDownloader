@@ -10,6 +10,10 @@ const FileCleaner = require('./src/cleaner');
 const { canonicalRedirect } = require('./src/canonicalRedirect');
 
 const app = express();
+const browserDownloadIdPattern = /^[a-f0-9]{32}$/;
+const downloadStarts = new Map();
+const downloadStartLifetime = 120000;
+const maxRecentDownloads = 1024;
 
 // Trust proxy headers (Cloudflare, Caddy, Nginx, Railway, Render)
 app.set('trust proxy', true);
@@ -136,8 +140,15 @@ app.post('/api/jobs/:jobId/stop', (req, res) => {
 });
 
 // API: Direct browser streaming download for ended livestreams / replays
+app.get('/api/stream-download/status/:id', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { id } = req.params;
+  if (!browserDownloadIdPattern.test(id)) return res.sendStatus(400);
+  return res.json({ started: (downloadStarts.get(id) || 0) > Date.now() });
+});
+
 app.get('/api/stream-download', async (req, res) => {
-  const { url, formatId, title, startTime, endTime, audioOnly, audioFormat } = req.query;
+  const { url, formatId, title, startTime, endTime, audioOnly, audioFormat, browserDownload } = req.query;
 
   const validation = validateStreamUrl(url);
   if (!validation.valid) {
@@ -157,6 +168,25 @@ app.get('/api/stream-download', async (req, res) => {
     return res.status(400).json({ error: 'Unsupported platform or URL format.' });
   }
 
+  let onDownloadStart;
+  if (req.method === 'GET' && typeof browserDownload === 'string' && browserDownloadIdPattern.test(browserDownload)) {
+    onDownloadStart = () => {
+      const now = Date.now();
+      downloadStarts.delete(browserDownload);
+      for (const [id, expiresAt] of downloadStarts) {
+        if (expiresAt > now && downloadStarts.size < maxRecentDownloads) break;
+        downloadStarts.delete(id);
+      }
+      downloadStarts.set(browserDownload, now + downloadStartLifetime);
+      res.cookie(`lvd_media_${browserDownload}`, 'ready', {
+        maxAge: downloadStartLifetime,
+        path: '/',
+        sameSite: 'strict',
+        secure: req.secure
+      });
+    };
+  }
+
   try {
     await StreamService.streamDirectReplay({
       url: validation.sanitizedUrl,
@@ -167,7 +197,8 @@ app.get('/api/stream-download', async (req, res) => {
       audioOnly,
       audioFormat,
       res,
-      req
+      headOnly: req.method === 'HEAD',
+      onDownloadStart
     });
   } catch (err) {
     console.error('[DirectReplay]', err.message);

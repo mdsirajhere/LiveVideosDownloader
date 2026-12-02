@@ -330,6 +330,15 @@ async function runTests() {
       browserDownload
     });
     const replayStreamUrl = `${baseUrl}/api/stream-download?${replayParams}`;
+    const browserStatusUrl = `/api/stream-download/status/${browserDownload}`;
+
+    const headResponse = await request(`/api/stream-download?${replayParams}`, { method: 'HEAD' });
+    assert.strictEqual(headResponse.statusCode, 200);
+    assert.strictEqual(headResponse.headers['set-cookie'], undefined);
+    const pendingStatus = await request(browserStatusUrl);
+    assert.strictEqual(pendingStatus.statusCode, 200);
+    assert.strictEqual(pendingStatus.headers['cache-control'], 'no-store');
+    assert.deepStrictEqual(pendingStatus.json, { started: false });
     
     const streamDownloadResult = await new Promise((resolve, reject) => {
       const parsedUrl = new URL(replayStreamUrl);
@@ -378,6 +387,9 @@ async function runTests() {
     const downloadSignal = streamDownloadResult.headers['set-cookie']?.[0] || '';
     assert.ok(downloadSignal.startsWith(`lvd_media_${browserDownload}=ready;`));
     assert.match(downloadSignal, /SameSite=Strict/);
+    const startedStatus = await request(browserStatusUrl);
+    assert.strictEqual(startedStatus.statusCode, 200);
+    assert.deepStrictEqual(startedStatus.json, { started: true });
     assert.ok(streamDownloadResult.bytes > 65536, 'Direct stream must deliver stream chunks immediately without waiting for server file completion');
     console.log(`  ✓ Immediate stream download verified: received ${streamDownloadResult.bytes} bytes directly via HTTP chunking.`);
     console.log('  ✓ Verified attachment filename and MP4 content type.');

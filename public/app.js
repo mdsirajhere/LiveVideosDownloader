@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedClipIndex = 0;
   let activeJobId = null;
   let pollInterval = null;
+  let inspectionRequest;
 
   // =========================================================================
   // Clipboard Paste Helper
@@ -116,6 +117,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function inspectStream(url) {
+    inspectionRequest?.abort();
+    const request = new AbortController();
+    inspectionRequest = request;
     hideStatus();
     resultCard.classList.add('hidden');
     liveCard.classList.add('hidden');
@@ -128,24 +132,13 @@ document.addEventListener('DOMContentLoaded', () => {
     showStatus('Fetching video details...', 'loading');
 
     try {
-      const res = await fetch('/api/inspect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
-      });
-
-      let data;
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const rawText = await res.text();
-        data = {
-          status: 'error',
-          error: res.status === 502 || res.status === 503
-            ? 'Backend engine is currently waking up. Please wait 10 seconds and click "Get video" again.'
-            : 'Server communication error (' + res.status + '): ' + (rawText.slice(0, 100) || res.statusText)
-        };
+      let { res, data } = await fetchVideoDetails(url, request.signal);
+      if (request.signal.aborted) return;
+      if (data.code === 'source_timeout') {
+        showStatus('YouTube is taking longer to list video qualities. Trying again...', 'loading');
+        const retry = await fetchVideoDetails(url, request.signal).catch(() => null);
+        if (request.signal.aborted) return;
+        if (retry?.res.ok && retry.data.verified) ({ res, data } = retry);
       }
       resetInspectButton();
 
@@ -173,10 +166,28 @@ document.addEventListener('DOMContentLoaded', () => {
       void addCompanionQualities(data);
 
     } catch (err) {
+      if (request.signal.aborted) return;
       resetInspectButton();
       // Keep pasted URL intact
       showStatus('Network connection error: ' + err.message + '. Please verify your connection and try again.', 'error');
     }
+  }
+
+  async function fetchVideoDetails(url, signal) {
+    const res = await fetch('/api/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+      signal
+    });
+    if (res.headers.get('content-type')?.includes('application/json')) {
+      return { res, data: await res.json() };
+    }
+    const rawText = await res.text();
+    const error = res.status === 502 || res.status === 503
+      ? 'Backend engine is currently waking up. Please wait 10 seconds and click "Get video" again.'
+      : 'Server communication error (' + res.status + '): ' + (rawText.slice(0, 100) || res.statusText);
+    return { res, data: { status: 'error', error } };
   }
 
   function resetInspectButton() {
@@ -676,6 +687,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const cookieName = `lvd_media_${id}`;
       const url = new URL(downloadUrl, window.location.origin);
       url.searchParams.set('browserDownload', id);
+      const statusUrl = `/api/stream-download/status/${id}`;
+      const statusRequest = new AbortController();
 
       // Let the browser handle the attachment in one request. The same frame can display an API error.
       const frame = document.createElement('iframe');
@@ -684,12 +697,15 @@ document.addEventListener('DOMContentLoaded', () => {
       frame.setAttribute('sandbox', 'allow-same-origin allow-downloads');
       frame.setAttribute('title', 'File download');
       let finished = false;
+      let statusTimer;
 
       function finish(result) {
         if (finished) return;
         finished = true;
         clearInterval(poll);
         clearTimeout(deadline);
+        clearTimeout(statusTimer);
+        statusRequest.abort();
         // Safari can still be handing the response to its Downloads manager.
         if (!result.started) frame.remove();
         resolve(result);
@@ -700,6 +716,19 @@ document.addEventListener('DOMContentLoaded', () => {
         document.cookie = `${cookieName}=; Max-Age=0; Path=/; SameSite=Strict`;
         finish({ started: true });
         return true;
+      }
+
+      async function checkDownloadStatus() {
+        // Safari can save the attachment without exposing its Set-Cookie header to the page.
+        try {
+          const response = await fetch(statusUrl, { cache: 'no-store', signal: statusRequest.signal });
+          if (response.status === 404) return;
+          if (response.ok && (await response.json()).started === true) {
+            finish({ started: true });
+            return;
+          }
+        } catch {}
+        if (!finished) statusTimer = setTimeout(checkDownloadStatus, 3000);
       }
 
       frame.addEventListener('load', () => {
@@ -715,7 +744,8 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       const poll = setInterval(checkReady, 250);
-      const deadline = setTimeout(() => finish({ started: false }), 105000);
+      const deadline = setTimeout(() => finish({ started: false }), 120000);
+      statusTimer = setTimeout(checkDownloadStatus, 4000);
       document.body.appendChild(frame);
 
       const link = document.createElement('a');

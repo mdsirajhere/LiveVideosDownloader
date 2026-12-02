@@ -20,7 +20,8 @@ function youtubeAttempts() {
   if (!config.cookiesPath) return [{ args: youtubeArgs(false), startupTimeout: 24000 }];
   return [
     { args: youtubeArgs(false), startupTimeout: 12000 },
-    { args: youtubeArgs(true), startupTimeout: 28000 }
+    // A newly started server can still be preparing the YouTube connection after 28 seconds.
+    { args: youtubeArgs(true), startupTimeout: 42000 }
   ];
 }
 

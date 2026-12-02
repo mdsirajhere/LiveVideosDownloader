@@ -20,6 +20,7 @@ class YouTubeAdapter extends BaseAdapter {
     const parsedUrl = new URL(url);
     const isShorts = parsedUrl.pathname.startsWith('/shorts/');
     const metadata = { platform: 'YouTube', url };
+    let failureCode;
 
     for (const { args, startupTimeout } of youtubeAttempts()) {
       try {
@@ -59,8 +60,8 @@ class YouTubeAdapter extends BaseAdapter {
         };
       } catch (err) {
         const details = err.killed ? 'startup timeout' : (err.stderr || err.message);
-        const failure = youtubeFailure(details);
-        if (failure === 'source_unavailable') {
+        failureCode = youtubeFailure(details);
+        if (failureCode === 'source_unavailable') {
           return {
             ...metadata,
             status: 'restricted',
@@ -87,6 +88,7 @@ class YouTubeAdapter extends BaseAdapter {
           isVertical: isShorts,
           status: 'unverified',
           verified: false,
+          code: failureCode,
           formats: [{ formatId: 'best', resolution: 'Best available', ext: 'mp4', label: 'Best available (MP4)' }]
         };
       }
@@ -96,7 +98,10 @@ class YouTubeAdapter extends BaseAdapter {
       ...metadata,
       status: 'restricted',
       verified: false,
-      error: 'Could not verify this YouTube video. Check that it is public and try again.'
+      code: failureCode,
+      error: failureCode === 'source_timeout'
+        ? 'YouTube took too long to list this video’s qualities. Try again shortly.'
+        : 'Could not verify this YouTube video. Check that it is public and try again.'
     };
   }
 }

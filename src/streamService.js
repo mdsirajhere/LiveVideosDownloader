@@ -237,7 +237,7 @@ class StreamService {
    * Supports custom start/end time trimming and audio-only MP3/M4A extraction.
    * Pipes media on-the-fly directly to Express HTTP response without saving to server disk.
    */
-  static async streamDirectReplay({ url, formatId, title, startTime, endTime, audioOnly, audioFormat, res, req }) {
+  static async streamDirectReplay({ url, formatId, title, startTime, endTime, audioOnly, audioFormat, res, headOnly, onDownloadStart }) {
     const isAudioOnly = audioOnly === true || audioOnly === 'true' || audioOnly === '1' || formatId === 'audio_only';
     const isMp3 = isAudioOnly && (audioFormat === 'mp3' || !audioFormat || audioFormat === 'default');
     const ext = isAudioOnly ? (isMp3 ? 'mp3' : 'm4a') : 'mp4';
@@ -251,17 +251,9 @@ class StreamService {
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.type(contentType);
       res.setHeader('Cache-Control', 'no-store');
-      const browserDownload = req.query.browserDownload;
-      if (req.method === 'GET' && typeof browserDownload === 'string' && /^[a-f0-9]{32}$/.test(browserDownload)) {
-        res.cookie(`lvd_media_${browserDownload}`, 'ready', {
-          maxAge: 120000,
-          path: '/',
-          sameSite: 'strict',
-          secure: req.secure
-        });
-      }
+      onDownloadStart?.();
     };
-    if (req.method === 'HEAD') {
+    if (headOnly) {
       setDownloadHeaders();
       return res.end();
     }
