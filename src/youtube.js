@@ -1,6 +1,6 @@
 const config = require('./config');
 
-const replaySort = 'res,proto,vcodec:h264,acodec:aac';
+const replaySort = 'res,vcodec:h264,acodec:aac';
 const replayTiers = [2160, 1440, 1080, 720, 480, 360, 240, 144];
 
 function youtubeReplayFormatSpec(formatId = 'best') {
@@ -42,8 +42,9 @@ function youtubeArgs(useCookies = true) {
 function youtubeAttempts() {
   if (!config.cookiesPath) return [{ args: youtubeArgs(false), startupTimeout: 24000 }];
   return [
-    { args: youtubeArgs(true), startupTimeout: 42000 },
-    { args: youtubeArgs(false), startupTimeout: 12000 }
+    { args: youtubeArgs(false), startupTimeout: 12000 },
+    // A newly started server can still be preparing the YouTube connection after 28 seconds.
+    { args: youtubeArgs(true), startupTimeout: 42000 }
   ];
 }
 
@@ -55,11 +56,6 @@ function youtubeFailure(details) {
   if (/startup timeout|timed? out|ETIMEDOUT/i.test(details)) return 'source_timeout';
   if (/ENOENT|no supported javascript runtime|challenge solver script.*(?:missing|not found)|does not look like a Netscape/i.test(details)) return 'engine_configuration';
   return 'extraction_failed';
-}
-
-function preferredYouTubeFailure(current, next) {
-  if (!current || current === 'source_verification_required') return next;
-  return current;
 }
 
 function logYouTubeFailure(operation, args, details) {
@@ -74,7 +70,6 @@ module.exports = {
   youtubeArgs,
   youtubeAttempts,
   youtubeFailure,
-  preferredYouTubeFailure,
   logYouTubeFailure,
   youtubeReplayFormatArgs,
   youtubeSizeInspectionArgs

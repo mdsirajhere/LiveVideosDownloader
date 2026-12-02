@@ -149,9 +149,10 @@ function normalizeFormats(rawFormats = [], rootData = {}, selections) {
         dimText = isVertical ? ` (${width}x${height} Vertical)` : ` (${width}x${height})`;
       }
 
+      const audioBadge = hasAudioInSource ? 'Video + Audio' : 'Video (Silent Source)';
       const displayLabel = sizeFormatted
         ? `${resLabel}${dimText} — ~${sizeFormatted}`
-        : `${resLabel}${dimText}`;
+        : `${resLabel}${dimText} (${audioBadge})`;
 
       formats.push({
         formatId: `${tier}p`,
@@ -196,7 +197,7 @@ function normalizeFormats(rawFormats = [], rootData = {}, selections) {
       hasAudio: hasAudioInSource,
       filesizeApprox: sizeBytes,
       filesizeFormatted: formatBytes(sizeBytes),
-      label: `${fallbackRes}${dimText}`
+      label: `${fallbackRes}${dimText} (${hasAudioInSource ? 'Video + Audio' : 'Video (Silent Source)'})`
     });
   }
 
