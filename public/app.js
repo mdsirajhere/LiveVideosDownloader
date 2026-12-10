@@ -65,6 +65,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let activeJobId = null;
   let pollInterval = null;
   let inspectionRequest;
+  let companionVersion = null;
+  const MIN_IG_COMPANION_VERSION = '1.2.1';
 
   // =========================================================================
   // Clipboard Paste Helper
@@ -156,6 +158,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (data.status === 'restricted') {
         if (data.platform === 'Instagram' && hasCompanion()) {
+          const ver = await getCompanionVersion();
+          if (ver && compareVersions(ver, '1.2.0') < 0) {
+            showStatus(`Your Companion Extension is outdated (v${ver}). Open chrome://extensions or brave://extensions, click Reload (↻) to update to v${MIN_IG_COMPANION_VERSION}, then refresh this page.`, 'warning');
+            return;
+          }
           const igComp = await requestCompanion('LVD_EXT_IG_FORMATS', { url }).catch(() => null);
           if (igComp?.ok && Array.isArray(igComp.formats) && igComp.formats.length > 0) {
             hideStatus();
@@ -210,7 +217,38 @@ document.addEventListener('DOMContentLoaded', () => {
     return document.documentElement.getAttribute('data-lvd-ext') === '1' || window.__LVD_EXTENSION__;
   }
 
-  function requestCompanion(type, fields) {
+  function compareVersions(a, b) {
+    const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const diff = (pa[i] || 0) - (pb[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+
+  function getCompanionVersion() {
+    if (companionVersion) return Promise.resolve(companionVersion);
+    if (!hasCompanion()) return Promise.resolve(null);
+    return new Promise(resolve => {
+      function finish(ver) {
+        window.removeEventListener('message', onPong);
+        clearTimeout(timer);
+        companionVersion = ver || null;
+        resolve(companionVersion);
+      }
+      function onPong(event) {
+        if (event.source === window && event.origin === window.location.origin && event.data?.type === 'LVD_PONG') {
+          finish(event.data.version || '1.0.0');
+        }
+      }
+      const timer = setTimeout(() => finish(null), 500);
+      window.addEventListener('message', onPong);
+      window.postMessage({ type: 'LVD_PING' }, window.location.origin);
+    });
+  }
+
+  function requestCompanion(type, fields, timeoutMs = 15000) {
     return new Promise(resolve => {
       const requestId = crypto.randomUUID();
       function finish(result) {
@@ -222,7 +260,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (event.source === window && event.origin === window.location.origin &&
             event.data?.type === `${type}_RESULT` && event.data.requestId === requestId) finish(event.data);
       }
-      const timer = setTimeout(() => finish({ ok: false }), 15000);
+      const timer = setTimeout(() => finish({ ok: false }), timeoutMs);
       window.addEventListener('message', receive);
       window.postMessage({ type, requestId, ...fields }, window.location.origin);
     });
@@ -279,6 +317,11 @@ document.addEventListener('DOMContentLoaded', () => {
   async function addCompanionQualities(data) {
     if (!hasCompanion()) return;
     if (data.platform === 'Instagram' && (!data.hasAudio || data.status === 'restricted')) {
+      const ver = await getCompanionVersion();
+      if (ver && compareVersions(ver, '1.2.0') < 0) {
+        if (currentMetadata === data && !resultCard.classList.contains('hidden')) setMode(currentMode);
+        return;
+      }
       const igResult = await requestCompanion('LVD_EXT_IG_FORMATS', { url: data.url }).catch(() => null);
       if (!igResult?.ok || !Array.isArray(igResult.formats) || igResult.formats.length === 0 || currentMetadata !== data || resultCard.classList.contains('hidden')) {
         return;
@@ -463,8 +506,13 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (!hasAudio) {
         audioStatusBadge.classList.add('is-silent');
         if (currentMetadata?.platform === 'Instagram') {
-          audioStatusHeadline.textContent = '⚠️ Audio track unavailable from server';
-          audioStatusDescription.textContent = 'Instagram restricted the audio stream for this Reel on the server. Install or reload the Companion Extension to fetch audio from your own browser session.';
+          if (hasCompanion() && companionVersion && compareVersions(companionVersion, '1.2.0') < 0) {
+            audioStatusHeadline.textContent = '⚠️ Reload Companion Extension for Audio';
+            audioStatusDescription.textContent = `Your Companion Extension is v${companionVersion}. Open brave://extensions or chrome://extensions, click Reload (↻) on Live Video Downloader Companion to update to v${MIN_IG_COMPANION_VERSION}, then refresh this page.`;
+          } else {
+            audioStatusHeadline.textContent = '⚠️ Audio track unavailable from server';
+            audioStatusDescription.textContent = 'Instagram restricted the audio stream for this Reel on the server. Install or reload the Companion Extension to fetch audio from your own browser session.';
+          }
         } else {
           audioStatusHeadline.textContent = (i18n ? i18n.t('audio_silent_headline') : '🔇 No audio in source');
           audioStatusDescription.textContent = (i18n ? i18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
@@ -734,9 +782,16 @@ document.addEventListener('DOMContentLoaded', () => {
       (currentMetadata.companionInstagram || companionQuality || !getActiveHasAudio());
 
     if (isCompanionInstagram && !params.has('startTime') && !params.has('endTime')) {
+      const ver = await getCompanionVersion();
+      if (ver && compareVersions(ver, '1.2.0') < 0) {
+        downloadBtn.disabled = false;
+        downloadBtnText.textContent = origBtnText;
+        showDownloadError(`Your Companion Extension is outdated (v${ver}). Open chrome://extensions or brave://extensions, click Reload (↻) on Live Video Downloader Companion to load v${MIN_IG_COMPANION_VERSION}, refresh this page, and download again.`);
+        return;
+      }
       const result = await requestCompanion('LVD_EXT_IG_DOWNLOAD', {
         url: currentMetadata.url, title: currentMetadata.title, audioOnly: isAudio, formatId
-      }).catch(() => null);
+      }, 30000).catch(() => null);
       if (result?.ok) {
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;
@@ -749,13 +804,21 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         return;
       }
+      downloadBtn.disabled = false;
+      downloadBtnText.textContent = origBtnText;
+      showDownloadError(
+        result?.error
+          ? `${result.error} If you recently pulled updates, click Reload (↻) on the extension in brave://extensions or chrome://extensions (v${MIN_IG_COMPANION_VERSION}).`
+          : `Companion extension could not restore Instagram audio. Make sure the extension is reloaded to v${MIN_IG_COMPANION_VERSION}+ in brave://extensions or chrome://extensions, refresh this page, and try again.`
+      );
+      return;
     }
 
     if (hasCompanion() && currentMetadata.platform === 'YouTube' &&
         !isAudio && (formatId === 'best' || companionQuality) && !params.has('startTime') && !params.has('endTime')) {
       const result = await requestCompanion('LVD_EXT_DOWNLOAD', {
         url: currentMetadata.url, title: currentMetadata.title, audioOnly: false, formatId
-      }).catch(() => null);
+      }, 30000).catch(() => null);
       if (result?.ok) {
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;

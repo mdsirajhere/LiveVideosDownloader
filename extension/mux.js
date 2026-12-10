@@ -59,8 +59,10 @@ try {
   await saveQualityDownload();
 } catch (err) {
   document.querySelector('h1').textContent = 'Download unavailable';
-  console.warn('Could not prepare the selected media quality:', err.name);
-  status.textContent = 'The companion could not save this quality. Try another quality or Best available.';
+  console.warn('Could not prepare the selected media quality:', err?.message || err);
+  status.textContent = err?.message
+    ? `${err.message} Try another quality or re-open the link.`
+    : 'The companion could not save this quality. Try another quality or Best available.';
 } finally {
   progress.hidden = true;
 }

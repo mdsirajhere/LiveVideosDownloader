@@ -73,7 +73,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           resolve(resp);
         });
       });
-      if (bgRes?.ok && Array.isArray(bgRes.formats) && bgRes.formats.length > 0) {
+      if (bgRes?.ok && bgRes.hasAudio && Array.isArray(bgRes.formats) && bgRes.formats.length > 0) {
         extractedMedia = {
           platform: 'Instagram',
           url,
@@ -85,11 +85,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             label: `${f.formatId}${f.width && f.height ? ` (${f.width}x${f.height})` : ''} — ${f.hasAudio ? 'Video + Audio' : 'Video Only'}`
           }))
         };
-        if (bgRes.hasAudio) {
-          extractedMedia.formats.push({ formatId: 'audio_only', audioOnly: true, ext: 'm4a', label: 'Audio Only (M4A)' });
-        }
+        extractedMedia.formats.push({ formatId: 'audio_only', audioOnly: true, ext: 'm4a', label: 'Audio Only (M4A)' });
         renderMedia(extractedMedia);
-        setStatus(bgRes.hasAudio ? 'Ready! Video + full audio found in your browser session.' : 'Ready to download (no separate audio stream found).', bgRes.hasAudio ? 'success' : 'info');
+        setStatus('Ready! Video + full audio found in your browser session.', 'success');
       } else {
         const results = await chrome.scripting.executeScript({
           target: { tabId: currentTab.id },
@@ -101,6 +99,20 @@ document.addEventListener('DOMContentLoaded', async () => {
           extractedMedia = data;
           renderMedia(data);
           setStatus('Ready! Downloads directly from your logged-in Instagram tab.', 'success');
+        } else if (bgRes?.ok && Array.isArray(bgRes.formats) && bgRes.formats.length > 0) {
+          extractedMedia = {
+            platform: 'Instagram',
+            url,
+            viaBackground: true,
+            title: bgRes.title || 'Instagram Video',
+            formats: bgRes.formats.map(f => ({
+              formatId: f.formatId,
+              ext: 'mp4',
+              label: `${f.formatId}${f.width && f.height ? ` (${f.width}x${f.height})` : ''} — ${f.hasAudio ? 'Video + Audio' : 'Video Only'}`
+            }))
+          };
+          renderMedia(extractedMedia);
+          setStatus('Ready to download (no separate audio stream found).', 'info');
         } else {
           setStatus('Open an Instagram Reel or post page and refresh, or paste the link on LiveVideoDownloader.com.', 'error');
         }

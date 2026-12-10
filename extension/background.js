@@ -123,6 +123,7 @@ function decodeXmlEntities(str) {
   return String(str || '')
     .replace(/&amp;/g, '&')
     .replace(/&#0?38;/g, '&')
+    .replace(/&#x0*26;/gi, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"');
@@ -160,10 +161,10 @@ function parseInstagramDashManifest(dashXml) {
       if (!url.startsWith('http')) continue;
 
       const mime = (repAttrs.mimeType || adaptAttrs.mimeType || '').toLowerCase();
-      const codecs = (repAttrs.codecs || '').toLowerCase();
+      const codecs = (repAttrs.codecs || adaptAttrs.codecs || '').toLowerCase();
       const bandwidth = parseInt(repAttrs.bandwidth || '0', 10) || 0;
-      const width = parseInt(repAttrs.width || '0', 10) || 0;
-      const height = parseInt(repAttrs.height || '0', 10) || 0;
+      const width = parseInt(repAttrs.width || adaptAttrs.width || '0', 10) || 0;
+      const height = parseInt(repAttrs.height || adaptAttrs.height || '0', 10) || 0;
       const isAudio = adaptType.includes('audio') || mime.startsWith('audio/') || codecs.startsWith('mp4a') || codecs.startsWith('opus');
 
       if (isAudio) {
@@ -212,9 +213,47 @@ function findNestedKey(obj, targetKey) {
   return null;
 }
 
-function buildInstagramMediaResult(media, shortcode) {
+function extractInstagramMediaObject(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const polaris = findNestedKey(payload, 'xig_polaris_media');
+  if (polaris) {
+    const pi = polaris.if_not_gated_logged_out || polaris;
+    if (pi && typeof pi === 'object') return pi;
+  }
+  const webInfo = findNestedKey(payload, 'xdt_api__v1__media__shortcode__web_info');
+  if (webInfo?.items?.[0]) return webInfo.items[0];
+  for (const key of ['xdt_shortcode_media', 'shortcode_media']) {
+    const node = findNestedKey(payload, key);
+    if (node && typeof node === 'object') return node;
+  }
+  return null;
+}
+
+function resolvePlayableMediaNode(rawMedia) {
+  if (!rawMedia || typeof rawMedia !== 'object') return null;
+  if (rawMedia.video_dash_manifest || (Array.isArray(rawMedia.video_versions) && rawMedia.video_versions.length > 0)) {
+    return rawMedia;
+  }
+  if (Array.isArray(rawMedia.carousel_media)) {
+    const clip = rawMedia.carousel_media.find(m =>
+      m && (m.video_dash_manifest || (Array.isArray(m.video_versions) && m.video_versions.length > 0))
+    );
+    if (clip) {
+      return {
+        ...clip,
+        user: clip.user || rawMedia.user,
+        title: clip.title || rawMedia.title,
+        has_audio: clip.has_audio ?? rawMedia.has_audio
+      };
+    }
+  }
+  return rawMedia;
+}
+
+function buildInstagramMediaResult(rawMedia, shortcode) {
+  const media = resolvePlayableMediaNode(rawMedia);
   if (!media || typeof media !== 'object') return null;
-  const username = media.user?.username || '';
+  const username = media.user?.username || media.owner?.username || '';
   const title = media.title || (username ? `Video by ${username}` : `Instagram_${shortcode}`);
   const { videos, audios } = parseInstagramDashManifest(media.video_dash_manifest);
   const bestAudio = audios[0] || null;
@@ -240,30 +279,32 @@ function buildInstagramMediaResult(media, shortcode) {
     });
   }
 
-  // Include progressive MP4 version when available (already contains muxed audio if has_audio !== false)
-  const progressiveUrl = videoVersions[0]?.url || null;
+  const progressiveUrl = videoVersions[0]?.url || (typeof media.video_url === 'string' && media.video_url.startsWith('http') ? media.video_url : null);
   if (progressiveUrl) {
-    const pw = parseInt(videoVersions[0].width || media.original_width || 0, 10) || 0;
-    const ph = parseInt(videoVersions[0].height || media.original_height || 0, 10) || 0;
-    const pTier = pw && ph ? Math.min(pw, ph) : 720;
-    if (!formatMap.has(`${pTier}p`)) {
-      formatMap.set(`${pTier}p`, {
-        formatId: `${pTier}p`,
+    const pw = parseInt(videoVersions[0]?.width || media.dimensions?.width || media.original_width || 0, 10) || 0;
+    const ph = parseInt(videoVersions[0]?.height || media.dimensions?.height || media.original_height || 0, 10) || 0;
+    const hasDims = pw > 0 && ph > 0;
+    const pTier = hasDims ? Math.min(pw, ph) : 720;
+    const formatId = `${pTier}p`;
+    if (!formatMap.has(formatId)) {
+      const canTrustMuxed = !bestAudio && media.has_audio === true;
+      formatMap.set(formatId, {
+        formatId,
         width: pw,
         height: ph,
-        tier: pTier,
+        tier: hasDims ? pTier : 0,
         videoUrl: progressiveUrl,
-        audioUrl: media.has_audio === false && bestAudio ? bestAudio.url : null,
-        hasAudio: media.has_audio !== false || Boolean(bestAudio),
-        isMuxed: media.has_audio !== false
+        audioUrl: bestAudio ? bestAudio.url : null,
+        hasAudio: Boolean(bestAudio) || canTrustMuxed,
+        isMuxed: canTrustMuxed
       });
     }
   }
 
-  const ordered = [...formatMap.values()].sort((a, b) => b.tier - a.tier);
+  const ordered = [...formatMap.values()].sort((a, b) => (b.tier || 0) - (a.tier || 0));
   if (ordered.length === 0) return null;
 
-  const hasAudio = Boolean(bestAudio || (progressiveUrl && media.has_audio !== false));
+  const hasAudio = Boolean(bestAudio || (progressiveUrl && media.has_audio === true));
   const bestFmt = ordered[0];
   return {
     ok: true,
@@ -271,7 +312,7 @@ function buildInstagramMediaResult(media, shortcode) {
     shortcode,
     title,
     hasAudio,
-    audioUrl: bestAudio ? bestAudio.url : (media.has_audio !== false ? progressiveUrl : null),
+    audioUrl: bestAudio ? bestAudio.url : (media.has_audio === true ? progressiveUrl : null),
     formats: formatMap,
     formatList: ordered,
     best: bestFmt,
@@ -280,15 +321,17 @@ function buildInstagramMediaResult(media, shortcode) {
 }
 
 function parseSjsMediaFromHtml(html) {
-  const sjsRe = /<script\b[^>]*\bdata-sjs[^>]*>(\{[\s\S]*?\})<\/script>/gi;
+  const sjsRe = /<script\b[^>]*>(\{[\s\S]*?\})<\/script>/gi;
   let m;
   while ((m = sjsRe.exec(html)) !== null) {
-    if (!m[1].includes('xig_polaris_media')) continue;
+    const raw = m[1];
+    if (!raw.includes('xig_polaris_media') && !raw.includes('xdt_api__v1__media__shortcode__web_info') && !raw.includes('xdt_shortcode_media')) {
+      continue;
+    }
     try {
-      const parsed = JSON.parse(m[1]);
-      const polaris = findNestedKey(parsed, 'xig_polaris_media');
-      const pi = polaris?.if_not_gated_logged_out || polaris;
-      if (pi && (pi.video_dash_manifest || pi.video_versions)) return pi;
+      const parsed = JSON.parse(raw);
+      const media = resolvePlayableMediaNode(extractInstagramMediaObject(parsed));
+      if (media && (media.video_dash_manifest || media.video_versions || media.video_url)) return media;
     } catch {}
   }
   return null;
@@ -305,43 +348,122 @@ async function extractInstagramFromTab(shortcode) {
           chrome.tabs.onUpdated.removeListener(onUpdated);
           resolve();
         }
-      }, 10000);
+      }, 6500);
       function onUpdated(tabId, info) {
         if (tabId === tab.id && info.status === 'complete' && !done) {
           done = true;
           clearTimeout(timer);
           chrome.tabs.onUpdated.removeListener(onUpdated);
-          setTimeout(resolve, 600);
+          setTimeout(resolve, 400);
         }
       }
       chrome.tabs.onUpdated.addListener(onUpdated);
     });
 
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      world: 'MAIN',
-      func: () => {
-        try {
-          const scripts = document.querySelectorAll('script[data-sjs]');
-          for (const s of scripts) {
-            if (s.textContent && s.textContent.includes('xig_polaris_media')) {
-              return s.textContent;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        world: 'MAIN',
+        func: () => {
+          try {
+            const scripts = document.querySelectorAll('script[data-sjs], script[type="application/json"]');
+            for (const s of scripts) {
+              const txt = s.textContent || '';
+              if (txt.includes('xig_polaris_media') || txt.includes('xdt_api__v1__media__shortcode__web_info') || txt.includes('xdt_shortcode_media')) {
+                return txt;
+              }
             }
-          }
+          } catch {}
+          return null;
+        }
+      });
+      const rawJson = results?.[0]?.result;
+      if (rawJson) {
+        try {
+          const media = resolvePlayableMediaNode(extractInstagramMediaObject(JSON.parse(rawJson)));
+          if (media && (media.video_dash_manifest || media.video_versions || media.video_url)) return media;
         } catch {}
-        return null;
       }
-    });
-    const rawJson = results?.[0]?.result;
-    if (!rawJson) return null;
-    const parsed = JSON.parse(rawJson);
-    const polaris = findNestedKey(parsed, 'xig_polaris_media');
-    return polaris?.if_not_gated_logged_out || polaris || null;
+      await new Promise(r => setTimeout(r, 350));
+    }
+    return null;
   } catch {
     return null;
   } finally {
     try { await chrome.tabs.remove(tab.id); } catch {}
   }
+}
+
+async function fetchJsonSafe(url, options = {}) {
+  const res = await fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(7000) });
+  if (!res.ok) return null;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) return null;
+  const text = (await res.text()).replace(/^for\s*\(\s*;\s*;\s*\);\s*/, '').trim();
+  if (!text || text.startsWith('<')) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchInstagramPageAndGraphql(shortcode, mediaId, credentials) {
+  let best = null;
+  try {
+    const pageRes = await fetch(`https://www.instagram.com/p/${shortcode}/`, {
+      credentials,
+      signal: AbortSignal.timeout(7000)
+    });
+    if (!pageRes.ok) return null;
+    const html = await pageRes.text();
+    const sjsMedia = parseSjsMediaFromHtml(html);
+    const parsedSjs = buildInstagramMediaResult(sjsMedia, shortcode);
+    if (parsedSjs) {
+      best = parsedSjs;
+      if (parsedSjs.hasAudio) return parsedSjs;
+    }
+
+    if (!mediaId) return best;
+    const lsdMatch = html.match(/\["LSD",\[\],\{"token":"([^"]+)"/) || html.match(/"l":"([^"]+)"/);
+    const lsd = lsdMatch ? lsdMatch[1] : '';
+    const csrfMatch = html.match(/"csrf_token":"([^"]+)"/);
+    const csrf = csrfMatch ? csrfMatch[1] : '';
+
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-IG-App-ID': '936619743392459',
+      'X-ASBD-ID': '359341',
+      'X-IG-WWW-Claim': '0',
+      'X-FB-Friendly-Name': 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Accept': '*/*'
+    };
+    if (lsd) headers['X-FB-LSD'] = lsd;
+    if (csrf) headers['X-CSRFToken'] = csrf;
+
+    const body = new URLSearchParams({
+      lsd,
+      fb_api_caller_class: 'RelayModern',
+      fb_api_req_friendly_name: 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+      server_timestamps: 'true',
+      variables: JSON.stringify({ media_id: mediaId }),
+      doc_id: '27130156389949648'
+    }).toString();
+
+    const gqlJson = await fetchJsonSafe('https://www.instagram.com/api/graphql', {
+      method: 'POST',
+      credentials,
+      headers,
+      body
+    });
+    if (gqlJson?.data) {
+      const gqlMedia = extractInstagramMediaObject(gqlJson.data);
+      const parsedGql = buildInstagramMediaResult(gqlMedia, shortcode);
+      if (parsedGql && (parsedGql.hasAudio || !best)) best = parsedGql;
+    }
+  } catch {}
+  return best;
 }
 
 async function inspectInstagramMedia(url, allowTabFallback = false) {
@@ -356,91 +478,43 @@ async function inspectInstagramMedia(url, allowTabFallback = false) {
   const mediaId = shortcodeToMediaId(shortcode);
   let bestResult = null;
 
-  // 1. Logged-in Instagram session API (/api/v1/media/{id}/info/)
+  // 1. Logged-in Instagram session REST API (/api/v1/media/{id}/info/)
   if (mediaId) {
     try {
-      const apiRes = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
+      const json = await fetchJsonSafe(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
         credentials: 'include',
         headers: {
           'X-IG-App-ID': '936619743392459',
           'X-ASBD-ID': '359341',
+          'X-IG-WWW-Claim': '0',
           'X-Requested-With': 'XMLHttpRequest',
           'Accept': '*/*'
         }
       });
-      if (apiRes.ok) {
-        const json = await apiRes.json();
-        const item = json?.items?.[0];
-        const parsed = buildInstagramMediaResult(item, shortcode);
-        if (parsed) {
-          bestResult = parsed;
-          if (parsed.hasAudio) {
-            igCache.set(shortcode, parsed);
-            return parsed;
-          }
+      const parsed = buildInstagramMediaResult(json?.items?.[0], shortcode);
+      if (parsed) {
+        bestResult = parsed;
+        if (parsed.hasAudio) {
+          igCache.set(shortcode, parsed);
+          return parsed;
         }
       }
     } catch {}
   }
 
-  // 2. Fetch webpage HTML + GraphQL via Chrome session
-  try {
-    const pageRes = await fetch(`https://www.instagram.com/p/${shortcode}/`, { credentials: 'include' });
-    if (pageRes.ok) {
-      const html = await pageRes.text();
-      const sjsMedia = parseSjsMediaFromHtml(html);
-      const parsedSjs = buildInstagramMediaResult(sjsMedia, shortcode);
-      if (parsedSjs) {
-        bestResult = parsedSjs;
-        if (parsedSjs.hasAudio) {
-          igCache.set(shortcode, parsedSjs);
-          return parsedSjs;
-        }
-      }
-
-      if (mediaId) {
-        const lsdMatch = html.match(/\["LSD",\[\],\{"token":"([^"]+)"/);
-        const lsd = lsdMatch ? lsdMatch[1] : '';
-        const body = new URLSearchParams({
-          lsd,
-          fb_api_caller_class: 'RelayModern',
-          fb_api_req_friendly_name: 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
-          server_timestamps: 'true',
-          variables: JSON.stringify({ media_id: mediaId }),
-          doc_id: '27130156389949648'
-        }).toString();
-
-        const gqlRes = await fetch('https://www.instagram.com/api/graphql', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'X-IG-App-ID': '936619743392459',
-            'X-ASBD-ID': '359341',
-            'X-FB-Friendly-Name': 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
-            'X-FB-LSD': lsd,
-            'X-Requested-With': 'XMLHttpRequest',
-            'Accept': '*/*'
-          },
-          body
-        });
-        if (gqlRes.ok) {
-          const gqlJson = await gqlRes.json();
-          const pi = gqlJson?.data?.xig_polaris_media?.if_not_gated_logged_out;
-          const parsedGql = buildInstagramMediaResult(pi, shortcode);
-          if (parsedGql) {
-            bestResult = parsedGql;
-            if (parsedGql.hasAudio) {
-              igCache.set(shortcode, parsedGql);
-              return parsedGql;
-            }
-          }
-        }
+  // 2. Webpage SSR + GraphQL via browser session, then logged-out public session fallback
+  for (const creds of ['include', 'omit']) {
+    const parsed = await fetchInstagramPageAndGraphql(shortcode, mediaId, creds);
+    if (parsed && (parsed.hasAudio || !bestResult)) {
+      bestResult = parsed;
+      if (parsed.hasAudio) {
+        igCache.set(shortcode, parsed);
+        return parsed;
       }
     }
-  } catch {}
+  }
 
-  // 3. Background navigation tab fallback (sends native Sec-Fetch-Mode: navigate headers)
+  // 3. Background navigation tab fallback (captures client-hydrated logged-in or logged-out media)
   if (allowTabFallback && (!bestResult || !bestResult.hasAudio)) {
     const tabMedia = await extractInstagramFromTab(shortcode);
     const parsedTab = buildInstagramMediaResult(tabMedia, shortcode);
@@ -474,6 +548,10 @@ async function startInstagramDownload(url, formatId, title, audioOnly = false) {
 
   if (!chosen || !chosen.videoUrl) {
     throw new Error('No downloadable Instagram video stream found.');
+  }
+
+  if (!chosen.audioUrl && !chosen.hasAudio) {
+    throw new Error('Instagram did not expose an audio track for this post in your browser session.');
   }
 
   const tierLabel = chosen.formatId && chosen.formatId !== 'best' ? ` (${chosen.formatId})` : '';
