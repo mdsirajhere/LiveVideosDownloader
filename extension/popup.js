@@ -65,20 +65,45 @@ document.addEventListener('DOMContentLoaded', async () => {
       setStatus('Could not read YouTube page. Try refreshing the tab.', 'error');
     }
   } else if (isInstagram) {
-    setStatus('Reading video from your Instagram session...');
+    setStatus('Reading video + audio from your Instagram session...');
     try {
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: currentTab.id },
-        world: 'MAIN',
-        func: extractInstagramInPage
+      const bgRes = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ action: 'inspectInstagram', url }, (resp) => {
+          if (chrome.runtime.lastError) return resolve(null);
+          resolve(resp);
+        });
       });
-      const data = results && results[0] && results[0].result;
-      if (data && data.formats && data.formats.length > 0) {
-        extractedMedia = data;
-        renderMedia(data);
-        setStatus('Ready! Downloads directly from your logged-in Instagram tab.', 'success');
+      if (bgRes?.ok && Array.isArray(bgRes.formats) && bgRes.formats.length > 0) {
+        extractedMedia = {
+          platform: 'Instagram',
+          url,
+          viaBackground: true,
+          title: bgRes.title || 'Instagram Video',
+          formats: bgRes.formats.map(f => ({
+            formatId: f.formatId,
+            ext: 'mp4',
+            label: `${f.formatId}${f.width && f.height ? ` (${f.width}x${f.height})` : ''} — ${f.hasAudio ? 'Video + Audio' : 'Video Only'}`
+          }))
+        };
+        if (bgRes.hasAudio) {
+          extractedMedia.formats.push({ formatId: 'audio_only', audioOnly: true, ext: 'm4a', label: 'Audio Only (M4A)' });
+        }
+        renderMedia(extractedMedia);
+        setStatus(bgRes.hasAudio ? 'Ready! Video + full audio found in your browser session.' : 'Ready to download (no separate audio stream found).', bgRes.hasAudio ? 'success' : 'info');
       } else {
-        setStatus('Play the Instagram Reel/video for 1 second, then reopen this popup, or use LiveVideoDownloader.com.', 'error');
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: currentTab.id },
+          world: 'MAIN',
+          func: extractInstagramInPage
+        });
+        const data = results && results[0] && results[0].result;
+        if (data && data.formats && data.formats.length > 0) {
+          extractedMedia = data;
+          renderMedia(data);
+          setStatus('Ready! Downloads directly from your logged-in Instagram tab.', 'success');
+        } else {
+          setStatus('Open an Instagram Reel or post page and refresh, or paste the link on LiveVideoDownloader.com.', 'error');
+        }
       }
     } catch (err) {
       setStatus('Could not read Instagram page. Try refreshing the tab.', 'error');
@@ -108,7 +133,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!extractedMedia || !extractedMedia.formats) return;
     const idx = parseInt(formatSelect.value, 10) || 0;
     const fmt = extractedMedia.formats[idx];
-    if (!fmt || !fmt.url) return;
+    if (!fmt) return;
+
+    if (extractedMedia.viaBackground) {
+      downloadBtn.disabled = true;
+      downloadBtn.textContent = 'Starting download...';
+      chrome.runtime.sendMessage({
+        action: 'downloadInstagram',
+        url: extractedMedia.url,
+        formatId: fmt.formatId,
+        audioOnly: !!fmt.audioOnly,
+        title: extractedMedia.title
+      }, (resp) => {
+        downloadBtn.disabled = false;
+        downloadBtn.textContent = 'Download Now (Direct)';
+        if (chrome.runtime.lastError || !resp?.ok) {
+          setStatus('Download error: ' + (resp?.error || chrome.runtime.lastError?.message || 'Unknown error'), 'error');
+        } else {
+          setStatus(resp.preparing ? 'Muxing MP4 + Audio in companion tab...' : `Downloading "${resp.filename}" in your browser!`, 'success');
+        }
+      });
+      return;
+    }
+
+    if (!fmt.url) return;
 
     downloadBtn.disabled = true;
     downloadBtn.textContent = 'Starting download...';

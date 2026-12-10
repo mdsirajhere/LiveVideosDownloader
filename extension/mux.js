@@ -59,7 +59,7 @@ try {
   await saveQualityDownload();
 } catch (err) {
   document.querySelector('h1').textContent = 'Download unavailable';
-  console.warn('Could not prepare the selected YouTube quality:', err.name);
+  console.warn('Could not prepare the selected media quality:', err.name);
   status.textContent = 'The companion could not save this quality. Try another quality or Best available.';
 } finally {
   progress.hidden = true;

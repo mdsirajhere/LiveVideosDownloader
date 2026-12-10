@@ -155,6 +155,16 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (data.status === 'restricted') {
+        if (data.platform === 'Instagram' && hasCompanion()) {
+          const igComp = await requestCompanion('LVD_EXT_IG_FORMATS', { url }).catch(() => null);
+          if (igComp?.ok && Array.isArray(igComp.formats) && igComp.formats.length > 0) {
+            hideStatus();
+            const mergedData = buildCompanionInstagramData(url, data, igComp);
+            currentMetadata = mergedData;
+            renderResult(mergedData);
+            return;
+          }
+        }
         showStatus(data.error || 'YouTube temporary verification required. Please wait a moment and click "Get video" again.', 'warning');
         return;
       }
@@ -218,8 +228,79 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function buildCompanionInstagramData(url, baseData, igResult) {
+    const resolutions = { 2160: '2160p 4K', 1440: '1440p QHD', 1080: '1080p Full HD', 720: '720p HD' };
+    const sorted = [...(igResult.formats || [])].sort((a, b) => (b.tier || 0) - (a.tier || 0));
+    const hasAudio = igResult.hasAudio === true;
+    const formats = [];
+    if (sorted[0]) {
+      const topRes = resolutions[sorted[0].tier] || sorted[0].formatId;
+      const topDim = sorted[0].width && sorted[0].height ? ` [${sorted[0].width}x${sorted[0].height}${sorted[0].height > sorted[0].width ? ' Vertical' : ''}]` : '';
+      formats.push({
+        formatId: 'best',
+        height: sorted[0].height,
+        width: sorted[0].width,
+        tier: sorted[0].tier,
+        resolution: `Best Available (${topRes})`,
+        ext: 'mp4',
+        hasAudio,
+        companionOnly: true,
+        label: `Best Available (${topRes}${topDim})`
+      });
+    }
+    for (const f of sorted) {
+      const resName = resolutions[f.tier] || f.formatId;
+      const dim = f.width && f.height ? ` (${f.width}x${f.height}${f.height > f.width ? ' Vertical' : ''})` : '';
+      formats.push({
+        ...f,
+        resolution: resName,
+        ext: 'mp4',
+        hasAudio: f.hasAudio ?? hasAudio,
+        companionOnly: true,
+        label: `${resName}${dim} (${(f.hasAudio ?? hasAudio) ? 'Video + Audio' : 'Video Only'})`
+      });
+    }
+    return {
+      ...baseData,
+      platform: 'Instagram',
+      url,
+      title: igResult.title || baseData.title || 'Instagram Video / Reel',
+      status: 'replay',
+      isLive: false,
+      hasReplay: formats.length > 0,
+      hasAudio,
+      audioNotice: hasAudio ? 'Includes high-fidelity sound' : 'Audio unavailable',
+      companionInstagram: true,
+      formats,
+      verified: true
+    };
+  }
+
   async function addCompanionQualities(data) {
-    if (data.platform !== 'YouTube' || data.status !== 'unverified' || !hasCompanion()) return;
+    if (!hasCompanion()) return;
+    if (data.platform === 'Instagram' && (!data.hasAudio || data.status === 'restricted')) {
+      const igResult = await requestCompanion('LVD_EXT_IG_FORMATS', { url: data.url }).catch(() => null);
+      if (!igResult?.ok || !Array.isArray(igResult.formats) || igResult.formats.length === 0 || currentMetadata !== data || resultCard.classList.contains('hidden')) {
+        return;
+      }
+      if (igResult.hasAudio) {
+        const upgraded = buildCompanionInstagramData(data.url, data, igResult);
+        data.hasAudio = true;
+        data.audioNotice = upgraded.audioNotice;
+        data.formats = upgraded.formats;
+        data.companionInstagram = true;
+        resultStatePill.textContent = '✓ Audio restored via companion';
+        const selected = formatSelect.value;
+        setMode(currentMode);
+        if ([...formatSelect.options].some(o => o.value === selected)) {
+          formatSelect.value = selected;
+          updateDownloadButtonLabel();
+        }
+      }
+      return;
+    }
+
+    if (data.platform !== 'YouTube' || data.status !== 'unverified') return;
     const result = await requestCompanion('LVD_EXT_FORMATS', { url: data.url }).catch(() => null);
     if (!result?.ok || !Array.isArray(result.formats) || currentMetadata !== data || resultCard.classList.contains('hidden')) return;
 
@@ -381,8 +462,13 @@ document.addEventListener('DOMContentLoaded', () => {
         audioStatusDescription.textContent = 'The source will be checked when the download starts.';
       } else if (!hasAudio) {
         audioStatusBadge.classList.add('is-silent');
-        audioStatusHeadline.textContent = (i18n ? i18n.t('audio_silent_headline') : '🔇 No audio in source');
-        audioStatusDescription.textContent = (i18n ? i18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
+        if (currentMetadata?.platform === 'Instagram') {
+          audioStatusHeadline.textContent = '⚠️ Audio track unavailable from server';
+          audioStatusDescription.textContent = 'Instagram restricted the audio stream for this Reel on the server. Install or reload the Companion Extension to fetch audio from your own browser session.';
+        } else {
+          audioStatusHeadline.textContent = (i18n ? i18n.t('audio_silent_headline') : '🔇 No audio in source');
+          audioStatusDescription.textContent = (i18n ? i18n.t('audio_silent_desc') : 'This source video was published without an audio track.');
+        }
       } else {
         audioStatusBadge.classList.remove('is-silent');
         audioStatusHeadline.textContent = (i18n ? i18n.t('audio_included_headline') : '✓ Includes Original Audio');
@@ -644,6 +730,27 @@ document.addEventListener('DOMContentLoaded', () => {
     const params = new URL(downloadUrl, window.location.origin).searchParams;
     const formatId = params.get('formatId');
     const companionQuality = opt?.dataset.companionOnly === 'true';
+    const isCompanionInstagram = hasCompanion() && currentMetadata.platform === 'Instagram' &&
+      (currentMetadata.companionInstagram || companionQuality || !getActiveHasAudio());
+
+    if (isCompanionInstagram && !params.has('startTime') && !params.has('endTime')) {
+      const result = await requestCompanion('LVD_EXT_IG_DOWNLOAD', {
+        url: currentMetadata.url, title: currentMetadata.title, audioOnly: isAudio, formatId
+      }).catch(() => null);
+      if (result?.ok) {
+        downloadBtn.disabled = false;
+        downloadBtnText.textContent = origBtnText;
+        downloadFeedback.dataset.state = result.preparing ? 'pending' : 'success';
+        if (feedbackTitle && feedbackBody) {
+          feedbackTitle.textContent = result.preparing ? 'Preparing MP4 with Audio in Companion' : '✓ Download Started via Companion Extension';
+          feedbackBody.textContent = result.preparing
+            ? 'The companion tab will save the MP4 with synchronized video and audio.'
+            : `Saving ${result.filename || filename} through the companion extension.`;
+        }
+        return;
+      }
+    }
+
     if (hasCompanion() && currentMetadata.platform === 'YouTube' &&
         !isAudio && (formatId === 'best' || companionQuality) && !params.has('startTime') && !params.has('endTime')) {
       const result = await requestCompanion('LVD_EXT_DOWNLOAD', {

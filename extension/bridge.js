@@ -9,8 +9,14 @@ window.addEventListener('message', (event) => {
     window.postMessage({ type: 'LVD_PONG', version: chrome.runtime.getManifest().version }, window.location.origin);
   }
   const { type, requestId, url, title, audioOnly, formatId } = event.data;
-  if (!['LVD_EXT_DOWNLOAD', 'LVD_EXT_FORMATS'].includes(type)) return;
-  const action = type === 'LVD_EXT_FORMATS' ? 'inspectYouTubeQualities' : 'downloadYouTube';
+  const actionMap = {
+    LVD_EXT_FORMATS: 'inspectYouTubeQualities',
+    LVD_EXT_DOWNLOAD: 'downloadYouTube',
+    LVD_EXT_IG_FORMATS: 'inspectInstagram',
+    LVD_EXT_IG_DOWNLOAD: 'downloadInstagram'
+  };
+  const action = actionMap[type];
+  if (!action) return;
   chrome.runtime.sendMessage({ action, url, title, audioOnly: !!audioOnly, formatId }, response => {
     const error = chrome.runtime.lastError;
     const result = error ? { ok: false, error: error.message } : response;

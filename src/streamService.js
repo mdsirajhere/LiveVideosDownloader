@@ -11,11 +11,31 @@ function buildFormatSpec(formatId) {
   if (formatId === 'audio_only' || formatId === '234' || formatId === '251' || formatId === '140') {
     return 'bestaudio/best/18';
   }
-  const standardHeights = [144, 240, 360, 480, 720, 1080, 1440, 2160];
+  const standardHeights = [144, 240, 360, 480, 504, 576, 720, 1080, 1440, 2160];
   const resMatch = formatId.match(/^(\d+)p$/i) || (standardHeights.includes(parseInt(formatId, 10)) ? [formatId, formatId] : null);
   if (resMatch) {
     const tier = parseInt(resMatch[1], 10);
-    return `bestvideo[height<=${tier}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=${tier}]+bestaudio/best[height<=${tier}]/best[ext=mp4]/best/b/18`;
+    // Match exact tier first for portrait (width=tier, height>tier) or landscape (height=tier, width>=tier)
+    const exactPortrait = `bestvideo[width=${tier}][height>${tier}]`;
+    const exactLandscape = `bestvideo[height=${tier}][width>=?${tier}]`;
+    const capPortrait = `bestvideo[width<=${tier}]`;
+    const capLandscape = `bestvideo[height<=${tier}]`;
+    return [
+      `${exactPortrait}[vcodec^=avc1]+bestaudio[acodec^=mp4a]`,
+      `${exactLandscape}[vcodec^=avc1]+bestaudio[acodec^=mp4a]`,
+      `${exactPortrait}+bestaudio`,
+      `${exactLandscape}+bestaudio`,
+      `${capLandscape}[vcodec^=avc1]+bestaudio[acodec^=mp4a]`,
+      `${capPortrait}+bestaudio`,
+      `${capLandscape}+bestaudio`,
+      `best[width=${tier}][height>${tier}]`,
+      `best[height=${tier}][width>=?${tier}]`,
+      `best[height<=${tier}]`,
+      'best[ext=mp4]',
+      'best',
+      'b',
+      '18'
+    ].join('/');
   }
   return `${formatId}+bestaudio/${formatId}/bestvideo+bestaudio/best[ext=mp4]/best/b/18`;
 }
@@ -251,30 +271,49 @@ class StreamService {
     }
 
     const isYouTube = isYouTubeUrl(url);
+    const isInstagram = (() => {
+      try {
+        const h = new URL(url).hostname.toLowerCase();
+        return h === 'instagram.com' || h.endsWith('.instagram.com') || h === 'instagr.am';
+      } catch {
+        return false;
+      }
+    })();
     const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
+    const igCookieArgs = isInstagram && config.instagramCookiesPath ? ['--cookies', config.instagramCookiesPath] : [];
     const strategies = isYouTube
       ? youtubeAttempts()
       : [
-          { args: ['--impersonate', 'chrome'], startupTimeout: 12000 },
-          { args: ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'], startupTimeout: 12000 }
+          {
+            args: ['--impersonate', 'chrome', ...igCookieArgs],
+            startupTimeout: 12000,
+            requireAudioFirst: Boolean(isInstagram && config.proxyUrl)
+          },
+          ...(isInstagram && config.proxyUrl
+            ? [{ args: ['--impersonate', 'chrome', ...igCookieArgs, '--proxy', config.proxyUrl], startupTimeout: 15000 }]
+            : []),
+          { args: ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', ...igCookieArgs], startupTimeout: 12000 }
         ];
 
-    const ffmpegArgs = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
-    if (isAudioOnly) {
-      ffmpegArgs.push('-map', '0:a:0', '-vn');
-    } else {
-      ffmpegArgs.push('-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'copy');
-    }
-    if (isMp3) {
-      ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', '320k', '-id3v2_version', '0', '-write_xing', '0', '-f', 'mp3', 'pipe:1');
-    } else {
-      ffmpegArgs.push('-c:a', 'aac', '-b:a', `${config.replayAudioBitrateKbps}k`, '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
-        '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
-    }
+    const buildFfmpegArgs = (strictAudio) => {
+      const args = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-i', 'pipe:0'];
+      if (isAudioOnly) {
+        args.push('-map', '0:a:0', '-vn');
+      } else {
+        args.push('-map', '0:v:0', '-map', strictAudio ? '0:a:0' : '0:a:0?', '-c:v', 'copy');
+      }
+      if (isMp3) {
+        args.push('-c:a', 'libmp3lame', '-b:a', '320k', '-id3v2_version', '0', '-write_xing', '0', '-f', 'mp3', 'pipe:1');
+      } else {
+        args.push('-c:a', 'aac', '-b:a', `${config.replayAudioBitrateKbps}k`, '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+          '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
+      }
+      return args;
+    };
 
     let upstreamError = '';
     let configuredFailure;
-    for (const { args: strategy, startupTimeout } of strategies) {
+    for (const { args: strategy, startupTimeout, requireAudioFirst } of strategies) {
       if (res.destroyed) return;
       const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
@@ -284,6 +323,7 @@ class StreamService {
       if (path.isAbsolute(config.ffmpegPath)) args.push('--ffmpeg-location', config.ffmpegPath);
       args.push('-o', '-', '--', url);
 
+      const ffmpegArgs = buildFfmpegArgs(Boolean(requireAudioFirst));
       const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
       upstreamError += result;
       if (res.headersSent || res.destroyed) return;

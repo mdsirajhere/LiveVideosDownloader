@@ -19,11 +19,13 @@ class InstagramAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
-    const runYtdlp = (useImpersonate) => new Promise((resolveProc) => {
+    const runYtdlp = ({ useImpersonate = true, useCookies = true, useProxy = false } = {}) => new Promise((resolveProc) => {
       const args = [
         '--dump-json',
         '--no-warnings',
         ...(useImpersonate ? ['--impersonate', 'chrome'] : ['--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)']),
+        ...(useCookies && config.instagramCookiesPath ? ['--cookies', config.instagramCookiesPath] : []),
+        ...(useProxy && config.proxyUrl ? ['--proxy', config.proxyUrl] : []),
         url
       ];
 
@@ -43,10 +45,37 @@ class InstagramAdapter extends BaseAdapter {
       });
     });
 
-    let { code, stdout, stderr } = await runYtdlp(true);
-    if (code !== 0 && stderr.includes('Impersonate target')) {
-      ({ code, stdout, stderr } = await runYtdlp(false));
+    const parseEntries = (rawStdout) => {
+      const jsonLines = rawStdout.trim().split('\n').filter(l => l.trim().startsWith('{'));
+      return jsonLines.map(line => {
+        try { return JSON.parse(line); } catch { return null; }
+      }).filter(Boolean);
+    };
+
+    const hasAnyAudio = (entries) => entries.some(entry =>
+      normalizeFormats(entry.formats || [], entry).hasAudio
+    );
+
+    let result = await runYtdlp({ useImpersonate: true, useCookies: true, useProxy: false });
+    if (result.code !== 0 && result.stderr.includes('Impersonate target')) {
+      result = await runYtdlp({ useImpersonate: false, useCookies: true, useProxy: false });
     }
+
+    let entries = result.code === 0 && result.stdout.trim() ? parseEntries(result.stdout) : [];
+
+    // Retry via proxy if Instagram blocked/restricted direct access or stripped audio on datacenter IP
+    if (config.proxyUrl && (entries.length === 0 || !hasAnyAudio(entries))) {
+      const proxyResult = await runYtdlp({ useImpersonate: true, useCookies: true, useProxy: true });
+      if (proxyResult.code === 0 && proxyResult.stdout.trim()) {
+        const proxyEntries = parseEntries(proxyResult.stdout);
+        if (proxyEntries.length > 0 && (entries.length === 0 || hasAnyAudio(proxyEntries))) {
+          result = proxyResult;
+          entries = proxyEntries;
+        }
+      }
+    }
+
+    const { code, stdout, stderr } = result;
 
     if (code !== 0 || !stdout.trim()) {
       const errLower = stderr.toLowerCase();
@@ -89,11 +118,6 @@ class InstagramAdapter extends BaseAdapter {
     }
 
     try {
-      const jsonLines = stdout.trim().split('\n').filter(l => l.trim().startsWith('{'));
-      const entries = jsonLines.map(line => {
-        try { return JSON.parse(line); } catch { return null; }
-      }).filter(Boolean);
-
       if (entries.length === 0) {
         return {
           platform: 'Instagram',

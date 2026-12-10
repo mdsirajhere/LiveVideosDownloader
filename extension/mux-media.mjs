@@ -38,7 +38,7 @@ export async function combineMp4Tracks({ videoUrl, audioUrl, tier }, writable) {
     const [video, audio] = await Promise.all([videoInput.getPrimaryVideoTrack(), audioInput.getPrimaryAudioTrack()]);
     if (!video || !audio) throw new Error('The source could not provide both video and audio.');
     const [width, height] = await Promise.all([video.getDisplayWidth(), video.getDisplayHeight()]);
-    if (Math.min(width, height) !== tier) throw new Error('The source did not return the selected resolution.');
+    if (tier && Math.min(width, height) !== tier) throw new Error('The source did not return the selected resolution.');
     const videoSource = new EncodedVideoPacketSource(await video.getCodec());
     const audioSource = new EncodedAudioPacketSource(await audio.getCodec());
     output.addVideoTrack(videoSource);
