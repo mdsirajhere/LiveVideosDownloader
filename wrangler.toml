@@ -3,6 +3,11 @@ name = "livevideodownloader"
 compatibility_date = "2024-11-01"
 pages_build_output_dir = "public"
 
+[[d1_databases]]
+binding = "ANALYTICS_DB"
+database_name = "lvd-analytics"
+database_id = "c26c050c-a905-49f0-9b4c-7ac9ca627d17"
+
 [vars]
 # Optional: Set this to your video processing backend (e.g. Render, Railway, or VPS)
 # BACKEND_URL = "https://your-backend.onrender.com"

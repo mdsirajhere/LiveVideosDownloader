@@ -902,6 +902,33 @@ document.addEventListener('DOMContentLoaded', () => {
       setLanguage(e.target.value);
     });
   });
+
+  // First-party privacy-safe visitor counter (no cookies, no IP/PII stored)
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    let sid = sessionStorage.getItem('lvd_sid');
+    if (!sid) {
+      sid = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
+      sessionStorage.setItem('lvd_sid', sid);
+    }
+    const isNewSession = sessionStorage.getItem('lvd_visit_day') !== day;
+    if (isNewSession) sessionStorage.setItem('lvd_visit_day', day);
+    const payload = JSON.stringify({
+      sid,
+      path: (window.location.pathname || '/').slice(0, 64),
+      isNewSession
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/analytics/visit', new Blob([payload], { type: 'application/json' }));
+    } else {
+      fetch('/api/analytics/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+    }
+  } catch {}
 });
 
 // Expose globally

@@ -249,6 +249,12 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Local fallback for Cloudflare Edge visitor analytics beacon during local dev/tests
+app.post('/api/analytics/visit', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({ ok: true, tracked: false });
+});
+
 const publicDir = path.join(__dirname, 'public');
 
 // Direct link support: /status/:jobId renders frontend with pre-loaded job
