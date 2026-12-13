@@ -30,20 +30,32 @@ async function recordPageVisit(db, request, body) {
   if (!db || isBotRequest(request)) return false;
   const sid = typeof body?.sid === 'string' && SID_RE.test(body.sid) ? body.sid : null;
   if (!sid) return false;
+  if (body?.leaving === true) {
+    await db.prepare('DELETE FROM active_sessions WHERE sid = ?').bind(sid).run();
+    return true;
+  }
+
   const rawPath = typeof body?.path === 'string' ? body.path.trim() : '/';
   const path = (rawPath.startsWith('/') ? rawPath : `/${rawPath}`).slice(0, 64) || '/';
   const country = request.cf?.country ? String(request.cf.country).slice(0, 8) : '';
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
 
+  const upsertSession = db.prepare(
+    'INSERT INTO active_sessions (sid, day, path, country, last_seen) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(sid) DO UPDATE SET day = excluded.day, path = excluded.path, country = excluded.country, last_seen = excluded.last_seen'
+  ).bind(sid, day, path, country, now);
+
+  if (body?.heartbeat === true) {
+    await upsertSession.run();
+    return true;
+  }
+
   const existing = await db.prepare('SELECT day FROM active_sessions WHERE sid = ?').bind(sid).first();
-  const countVisit = (!existing || existing.day !== day || body?.isNewSession === true) && !(existing && existing.day === day) ? 1 : 0;
+  const countVisit = body?.isNewSession === true && (!existing || existing.day !== day) ? 1 : 0;
 
   await db.batch([
-    db.prepare(
-      'INSERT INTO active_sessions (sid, day, path, country, last_seen) VALUES (?, ?, ?, ?, ?) ' +
-      'ON CONFLICT(sid) DO UPDATE SET day = excluded.day, path = excluded.path, country = excluded.country, last_seen = excluded.last_seen'
-    ).bind(sid, day, path, country, now),
+    upsertSession,
     db.prepare(
       'INSERT INTO daily_stats (day, visits, pageviews) VALUES (?, ?, 1) ' +
       'ON CONFLICT(day) DO UPDATE SET visits = visits + excluded.visits, pageviews = pageviews + 1'
@@ -71,20 +83,22 @@ async function readAnalyticsSummary(db) {
   const day = new Date(now).toISOString().slice(0, 10);
   const weekAgo = new Date(now - 6 * 86400000).toISOString().slice(0, 10);
 
-  const [active5m, active30m, todayRow, totalsRow, dailyRows, platformRows, countryRows] = await Promise.all([
+  const [active90s, active5m, activeList, todayRow, totalsRow, dailyRows, platformRows, countryRows] = await Promise.all([
+    db.prepare('SELECT COUNT(*) AS count FROM active_sessions WHERE last_seen >= ?').bind(now - 90000).first(),
     db.prepare('SELECT COUNT(*) AS count FROM active_sessions WHERE last_seen >= ?').bind(now - 300000).first(),
-    db.prepare('SELECT COUNT(*) AS count FROM active_sessions WHERE last_seen >= ?').bind(now - 1800000).first(),
+    db.prepare('SELECT path, country, last_seen FROM active_sessions WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT 25').bind(now - 120000).all(),
     db.prepare('SELECT visits, pageviews FROM daily_stats WHERE day = ?').bind(day).first(),
     db.prepare('SELECT COALESCE(SUM(visits), 0) AS totalVisits, COALESCE(SUM(pageviews), 0) AS totalPageviews FROM daily_stats').first(),
     db.prepare('SELECT day, visits, pageviews FROM daily_stats WHERE day >= ? ORDER BY day DESC LIMIT 14').bind(weekAgo).all(),
     db.prepare('SELECT platform, count FROM daily_platforms WHERE day = ? ORDER BY count DESC').bind(day).all(),
-    db.prepare("SELECT country, COUNT(*) AS sessions FROM active_sessions WHERE last_seen >= ? AND country != '' GROUP BY country ORDER BY sessions DESC LIMIT 15").bind(now - 86400000).all()
+    db.prepare("SELECT country, COUNT(*) AS sessions FROM active_sessions WHERE last_seen >= ? AND country != '' GROUP BY country ORDER BY sessions DESC LIMIT 15").bind(now - 300000).all()
   ]);
 
   return {
     day,
+    activeNow90s: active90s?.count || 0,
     activeNow5m: active5m?.count || 0,
-    activeLast30m: active30m?.count || 0,
+    activeSessions: activeList?.results || [],
     today: {
       visits: todayRow?.visits || 0,
       pageviews: todayRow?.pageviews || 0
@@ -95,7 +109,7 @@ async function readAnalyticsSummary(db) {
     },
     last7Days: dailyRows?.results || [],
     platformsToday: platformRows?.results || [],
-    countriesLast24h: countryRows?.results || []
+    activeCountries5m: countryRows?.results || []
   };
 }
 

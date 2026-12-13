@@ -903,7 +903,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // First-party privacy-safe visitor counter (no cookies, no IP/PII stored)
+  // First-party privacy-safe realtime presence + visit counter (no cookies, no IP/PII stored)
   try {
     const day = new Date().toISOString().slice(0, 10);
     let sid = sessionStorage.getItem('lvd_sid');
@@ -911,23 +911,44 @@ document.addEventListener('DOMContentLoaded', () => {
       sid = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
       sessionStorage.setItem('lvd_sid', sid);
     }
+    const pagePath = (window.location.pathname || '/').slice(0, 64);
+    const sendSignal = (extra) => {
+      const payload = JSON.stringify({ sid, path: pagePath, ...extra });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/analytics/visit', new Blob([payload], { type: 'application/json' }));
+      } else {
+        fetch('/api/analytics/visit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true
+        }).catch(() => {});
+      }
+    };
+
     const isNewSession = sessionStorage.getItem('lvd_visit_day') !== day;
     if (isNewSession) sessionStorage.setItem('lvd_visit_day', day);
-    const payload = JSON.stringify({
-      sid,
-      path: (window.location.pathname || '/').slice(0, 64),
-      isNewSession
+    sendSignal({ isNewSession });
+
+    let beatCount = 0;
+    const heartbeatTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (++beatCount > 40) {
+        clearInterval(heartbeatTimer);
+        return;
+      }
+      sendSignal({ heartbeat: true });
+    }, 45000);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && beatCount <= 40) {
+        sendSignal({ heartbeat: true });
+      }
     });
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon('/api/analytics/visit', new Blob([payload], { type: 'application/json' }));
-    } else {
-      fetch('/api/analytics/visit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-        keepalive: true
-      }).catch(() => {});
-    }
+    window.addEventListener('pagehide', () => {
+      clearInterval(heartbeatTimer);
+      sendSignal({ leaving: true });
+    });
   } catch {}
 });
 
