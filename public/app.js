@@ -63,10 +63,82 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentMode = 'video'; // 'video' | 'audio'
   let selectedClipIndex = 0;
   let activeJobId = null;
+  let activeLiveMeta = null;
   let pollInterval = null;
   let inspectionRequest;
+  let currentFlowId = null;
   let companionVersion = null;
   const MIN_IG_COMPANION_VERSION = '1.2.1';
+
+  // =========================================================================
+  // First-Party Privacy-Safe Download & Restriction Analytics Helpers
+  // =========================================================================
+  function createTrackingId() {
+    try {
+      if (crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
+    } catch {}
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  function getAnalyticsSid() {
+    try {
+      let sid = sessionStorage.getItem('lvd_sid');
+      if (!sid) {
+        sid = createTrackingId();
+        sessionStorage.setItem('lvd_sid', sid);
+      }
+      return sid;
+    } catch {
+      return null;
+    }
+  }
+
+  function getTrackingHeaders(flowId) {
+    const headers = {};
+    const sid = getAnalyticsSid();
+    if (sid) headers['X-LVD-Session'] = sid;
+    if (flowId) headers['X-LVD-Flow'] = flowId;
+    return headers;
+  }
+
+  function sendAnalyticsEvent(payload) {
+    try {
+      const body = JSON.stringify({
+        sid: getAnalyticsSid(),
+        ...payload
+      });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/analytics/event', new Blob([body], { type: 'application/json' }));
+      } else {
+        fetch('/api/analytics/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  function classifyClientDownloadError(errorMsg) {
+    const err = String(errorMsg || '');
+    if (/not a bot|verification required|requires verification/i.test(err)) {
+      return { status: 'denied_restricted', reason: 'bot_verification' };
+    }
+    if (/did not expose an audio/i.test(err)) {
+      return { status: 'denied_restricted', reason: 'ig_audio_restricted' };
+    }
+    if (/refused|403|429|sign[\s-]?in|log[\s-]?in|private|restricted/i.test(err)) {
+      return { status: 'denied_restricted', reason: 'platform_refused' };
+    }
+    if (/unavailable/i.test(err)) {
+      return { status: 'denied_restricted', reason: 'unavailable_or_removed' };
+    }
+    if (/too long|timeout|timed out/i.test(err)) {
+      return { status: 'failed_timeout', reason: 'timeout' };
+    }
+    return { status: 'failed_error', reason: 'stream_failed' };
+  }
 
   // =========================================================================
   // Clipboard Paste Helper
@@ -122,6 +194,8 @@ document.addEventListener('DOMContentLoaded', () => {
     inspectionRequest?.abort();
     const request = new AbortController();
     inspectionRequest = request;
+    const flowId = createTrackingId();
+    currentFlowId = flowId;
     hideStatus();
     resultCard.classList.add('hidden');
     liveCard.classList.add('hidden');
@@ -134,11 +208,11 @@ document.addEventListener('DOMContentLoaded', () => {
     showStatus('Fetching video details...', 'loading');
 
     try {
-      let { res, data } = await fetchVideoDetails(url, request.signal);
+      let { res, data } = await fetchVideoDetails(url, request.signal, flowId);
       if (request.signal.aborted) return;
       if (data.code === 'source_timeout') {
         showStatus('YouTube is taking longer to list video qualities. Trying again...', 'loading');
-        const retry = await fetchVideoDetails(url, request.signal).catch(() => null);
+        const retry = await fetchVideoDetails(url, request.signal, flowId).catch(() => null);
         if (request.signal.aborted) return;
         if (retry?.res.ok && retry.data.verified) ({ res, data } = retry);
       }
@@ -167,7 +241,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (igComp?.ok && Array.isArray(igComp.formats) && igComp.formats.length > 0) {
             hideStatus();
             const mergedData = buildCompanionInstagramData(url, data, igComp);
+            mergedData.flowId = flowId;
             currentMetadata = mergedData;
+            sendAnalyticsEvent({ kind: 'inspect_companion_rescue', flowId, platform: 'Instagram', url });
             renderResult(mergedData);
             return;
           }
@@ -178,6 +254,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Success
       hideStatus();
+      data.flowId = flowId;
       currentMetadata = data;
       renderResult(data);
       void addCompanionQualities(data);
@@ -190,10 +267,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  async function fetchVideoDetails(url, signal) {
+  async function fetchVideoDetails(url, signal, flowId) {
     const res = await fetch('/api/inspect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTrackingHeaders(flowId)
+      },
       body: JSON.stringify({ url }),
       signal
     });
@@ -332,6 +412,9 @@ document.addEventListener('DOMContentLoaded', () => {
         data.audioNotice = upgraded.audioNotice;
         data.formats = upgraded.formats;
         data.companionInstagram = true;
+        if (data.flowId) {
+          sendAnalyticsEvent({ kind: 'inspect_companion_rescue', flowId: data.flowId, platform: 'Instagram', url: data.url });
+        }
         resultStatePill.textContent = '✓ Audio restored via companion';
         const selected = formatSelect.value;
         setMode(currentMode);
@@ -353,6 +436,9 @@ document.addEventListener('DOMContentLoaded', () => {
       return Number.isInteger(tier) && tier > 0 && tier <= 2160 && tier === Math.min(width, height) && formatId === `${tier}p`;
     });
     if (qualities.length === 0) return;
+    if (data.flowId) {
+      sendAnalyticsEvent({ kind: 'inspect_companion_rescue', flowId: data.flowId, platform: 'YouTube', url: data.url });
+    }
     const companionFormats = qualities.sort((a, b) => b.tier - a.tier).map(format => {
       const resolution = resolutions[format.tier] || format.formatId;
       return { ...format, resolution, label: `${resolution} (${format.width}x${format.height})`, companionOnly: true };
@@ -777,6 +863,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const params = new URL(downloadUrl, window.location.origin).searchParams;
     const formatId = params.get('formatId');
+    const flowId = currentMetadata.flowId || currentFlowId || createTrackingId();
+    const mediaType = isAudio ? 'audio' : 'video';
+    const platform = currentMetadata.platform || 'Other';
     const companionQuality = opt?.dataset.companionOnly === 'true';
     const isCompanionInstagram = hasCompanion() && currentMetadata.platform === 'Instagram' &&
       (currentMetadata.companionInstagram || companionQuality || !getActiveHasAudio());
@@ -786,6 +875,17 @@ document.addEventListener('DOMContentLoaded', () => {
       if (ver && compareVersions(ver, '1.2.0') < 0) {
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;
+        sendAnalyticsEvent({
+          kind: 'download_result',
+          eventId: `comp_${createTrackingId()}`,
+          flowId,
+          platform: 'Instagram',
+          url: currentMetadata.url,
+          method: 'companion',
+          mediaType,
+          status: 'failed_error',
+          reason: 'companion_outdated'
+        });
         showDownloadError(`Your Companion Extension is outdated (v${ver}). Open chrome://extensions or brave://extensions, click Reload (↻) on Live Video Downloader Companion to load v${MIN_IG_COMPANION_VERSION}, refresh this page, and download again.`);
         return;
       }
@@ -796,6 +896,17 @@ document.addEventListener('DOMContentLoaded', () => {
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;
         downloadFeedback.dataset.state = result.preparing ? 'pending' : 'success';
+        sendAnalyticsEvent({
+          kind: 'download_result',
+          eventId: `comp_${createTrackingId()}`,
+          flowId,
+          platform: 'Instagram',
+          url: currentMetadata.url,
+          method: 'companion',
+          mediaType,
+          status: 'downloaded',
+          reason: ''
+        });
         if (feedbackTitle && feedbackBody) {
           feedbackTitle.textContent = result.preparing ? 'Preparing MP4 with Audio in Companion' : '✓ Download Started via Companion Extension';
           feedbackBody.textContent = result.preparing
@@ -806,6 +917,18 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       downloadBtn.disabled = false;
       downloadBtnText.textContent = origBtnText;
+      const igErr = classifyClientDownloadError(result?.error || 'Instagram did not expose an audio track');
+      sendAnalyticsEvent({
+        kind: 'download_result',
+        eventId: `comp_${createTrackingId()}`,
+        flowId,
+        platform: 'Instagram',
+        url: currentMetadata.url,
+        method: 'companion',
+        mediaType,
+        status: igErr.status,
+        reason: igErr.reason
+      });
       showDownloadError(
         result?.error
           ? `${result.error} If you recently pulled updates, click Reload (↻) on the extension in brave://extensions or chrome://extensions (v${MIN_IG_COMPANION_VERSION}).`
@@ -823,6 +946,17 @@ document.addEventListener('DOMContentLoaded', () => {
         downloadBtn.disabled = false;
         downloadBtnText.textContent = origBtnText;
         downloadFeedback.dataset.state = result.preparing ? 'pending' : 'success';
+        sendAnalyticsEvent({
+          kind: 'download_result',
+          eventId: `comp_${createTrackingId()}`,
+          flowId,
+          platform: 'YouTube',
+          url: currentMetadata.url,
+          method: 'companion',
+          mediaType: 'video',
+          status: 'downloaded',
+          reason: ''
+        });
         if (feedbackTitle && feedbackBody) {
           feedbackTitle.textContent = result.preparing ? 'Preparing MP4 in companion' : '✓ Download Started via Companion Extension';
           feedbackBody.textContent = result.preparing
@@ -833,15 +967,54 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    const result = await requestBrowserDownload(downloadUrl).catch(() => ({
+    let attemptEventId = null;
+    const result = await requestBrowserDownload(downloadUrl, (bdId) => {
+      attemptEventId = `dl_${bdId}`;
+      sendAnalyticsEvent({
+        kind: 'download_intent',
+        eventId: attemptEventId,
+        flowId,
+        platform,
+        url: currentMetadata.url,
+        method: 'direct',
+        mediaType
+      });
+    }).catch(() => ({
       error: 'Unable to start a browser download. Please try again.'
     }));
     downloadBtn.disabled = false;
     updateDownloadButtonLabel();
 
     if (result.error) {
+      if (attemptEventId) {
+        const classified = classifyClientDownloadError(result.error);
+        sendAnalyticsEvent({
+          kind: 'download_result',
+          eventId: attemptEventId,
+          flowId,
+          platform,
+          url: currentMetadata.url,
+          method: 'direct',
+          mediaType,
+          status: classified.status,
+          reason: classified.reason
+        });
+      }
       showDownloadError(result.error);
     } else if (result.started) {
+      if (attemptEventId) {
+        sendAnalyticsEvent({
+          kind: 'download_result',
+          eventId: attemptEventId,
+          flowId,
+          platform,
+          url: currentMetadata.url,
+          method: 'direct',
+          mediaType,
+          status: 'downloaded',
+          reason: ''
+        });
+      }
       downloadFeedback.dataset.state = 'success';
       feedbackTitle.textContent = 'Download sent to browser';
       feedbackBody.textContent = 'Check your browser’s Downloads to see the file.';
@@ -851,9 +1024,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function requestBrowserDownload(downloadUrl) {
+  function requestBrowserDownload(downloadUrl, onAttemptCreated) {
     return new Promise(resolve => {
       const id = crypto.randomUUID().replace(/-/g, '');
+      onAttemptCreated?.(id);
       const cookieName = `lvd_media_${id}`;
       const url = new URL(downloadUrl, window.location.origin);
       url.searchParams.set('browserDownload', id);
@@ -966,13 +1140,17 @@ document.addEventListener('DOMContentLoaded', () => {
   async function startLiveRecording() {
     if (!currentMetadata) return;
 
+    const flowId = currentMetadata.flowId || currentFlowId || createTrackingId();
     downloadBtn.disabled = true;
     showStatus('Connecting to live broadcast edge...', 'loading');
 
     try {
       const res = await fetch('/api/jobs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTrackingHeaders(flowId)
+        },
         body: JSON.stringify({
           url: currentMetadata.url,
           isLive: true,
@@ -994,6 +1172,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       activeJobId = data.jobId;
+      activeLiveMeta = {
+        flowId,
+        platform: currentMetadata.platform || 'Other',
+        url: currentMetadata.url
+      };
       resultCard.classList.add('hidden');
       liveCard.classList.remove('hidden');
       liveCompletedSection.classList.add('hidden');
@@ -1039,11 +1222,43 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (job.status === 'failed' || job.status === 'interrupted') {
         clearInterval(pollInterval);
         stopRecordingBtn.classList.add('hidden');
+        if (activeLiveMeta) {
+          const classified = classifyClientDownloadError(job.error || '');
+          sendAnalyticsEvent({
+            kind: 'download_result',
+            eventId: `live_dl_${jobId}`,
+            flowId: activeLiveMeta.flowId,
+            platform: activeLiveMeta.platform,
+            url: activeLiveMeta.url,
+            method: 'live_job',
+            mediaType: 'live',
+            status: classified.status,
+            reason: classified.reason
+          });
+          activeLiveMeta = null;
+        }
         showStatus(`Recording ended: ${job.error || 'The live broadcast finished or encountered a network interruption.'}`, 'warning');
       }
     } catch (err) {
       console.warn('Poll error:', err);
     }
+  }
+
+  if (liveDownloadFinalBtn) {
+    liveDownloadFinalBtn.addEventListener('click', () => {
+      if (!activeJobId || !activeLiveMeta) return;
+      sendAnalyticsEvent({
+        kind: 'download_result',
+        eventId: `live_dl_${activeJobId}`,
+        flowId: activeLiveMeta.flowId,
+        platform: activeLiveMeta.platform,
+        url: activeLiveMeta.url,
+        method: 'live_job',
+        mediaType: 'live',
+        status: 'downloaded',
+        reason: ''
+      });
+    });
   }
 
   stopRecordingBtn.addEventListener('click', async () => {

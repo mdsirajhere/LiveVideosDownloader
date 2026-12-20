@@ -249,8 +249,13 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Local fallback for Cloudflare Edge visitor analytics beacon during local dev/tests
+// Local fallback for Cloudflare Edge visitor analytics beacons during local dev/tests
 app.post('/api/analytics/visit', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({ ok: true, tracked: false });
+});
+
+app.post('/api/analytics/event', (req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({ ok: true, tracked: false });
 });

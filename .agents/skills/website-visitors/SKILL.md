@@ -61,4 +61,4 @@ Report concisely:
 1. **Online Right Now (`active_90s`)** & **Last 5 Minutes (`active_5m`)** from `lvd-analytics` D1.
 2. **Active Pages & Countries Right Now** (which page & country active sessions are on).
 3. **Edge Activity (Last 5 min / Last 15 min)** from `httpRequestsAdaptiveGroups`.
-*(If the user explicitly asks for today/weekly totals, query `daily_stats`, `daily_platforms`, and `httpRequests1dGroups` separately.)*
+*(If the user explicitly asks for today/weekly totals, query `daily_stats`, `daily_platforms`, and `httpRequests1dGroups` separately. For video download tries, completed downloads, and restriction blocks, use the `website-downloads` skill.)*
