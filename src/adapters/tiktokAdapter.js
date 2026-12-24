@@ -1,7 +1,5 @@
 const BaseAdapter = require('./baseAdapter');
-const { spawn } = require('child_process');
-const config = require('../config');
-const { formatDuration, normalizeFormats } = require('./formatUtils');
+const { runYtdlpJson, parseYtdlpJsonLines, buildReplayMetadata } = require('./ytdlpHelper');
 
 class TikTokAdapter extends BaseAdapter {
   constructor() {
@@ -10,8 +8,7 @@ class TikTokAdapter extends BaseAdapter {
 
   matches(url) {
     try {
-      const parsed = new URL(url);
-      const host = parsed.hostname.toLowerCase();
+      const host = new URL(url).hostname.toLowerCase();
       return host.includes('tiktok.com');
     } catch {
       return false;
@@ -19,35 +16,16 @@ class TikTokAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
-    const runYtdlp = () => new Promise((resolveProc) => {
-      const args = [
-        '--dump-json',
-        '--no-warnings',
-        '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        url
-      ];
-
-      const proc = spawn(config.ytdlpPath, args);
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr.on('data', (d) => { stderr += d.toString(); });
-
-      proc.on('error', (err) => {
-        resolveProc({ code: 1, stdout: '', stderr: err.message });
-      });
-
-      proc.on('close', (code) => {
-        resolveProc({ code, stdout, stderr });
-      });
-
-      proc.on('error', (err) => {
-        resolveProc({ code: 1, stdout: '', stderr: err.message });
-      });
-    });
-
-    const { code, stdout, stderr } = await runYtdlp();
+    const { code, stdout, stderr } = await runYtdlpJson([
+      '--dump-json',
+      '--no-playlist',
+      '--no-warnings',
+      '--socket-timeout', '8',
+      '--retries', '0',
+      '--extractor-retries', '0',
+      '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      '--', url
+    ], { timeoutMs: 25000 });
 
     if (code !== 0 || !stdout.trim()) {
       const errLower = stderr.toLowerCase();
@@ -90,29 +68,16 @@ class TikTokAdapter extends BaseAdapter {
     }
 
     try {
-      const data = JSON.parse(stdout);
-      const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } = normalizeFormats(data.formats || [], data);
-
-      return {
+      const entries = parseYtdlpJsonLines(stdout);
+      if (entries.length === 0) throw new Error('Empty metadata');
+      return buildReplayMetadata({
         platform: 'TikTok',
         url,
-        id: data.id,
-        title: data.title || 'TikTok Video',
-        creator: data.uploader || 'TikTok User',
-        thumbnail: data.thumbnail || (data.thumbnails && data.thumbnails[0] ? data.thumbnails[0].url : ''),
-        duration: data.duration || null,
-        durationFormatted: formatDuration(data.duration),
-        isVertical: isVertical || true,
-        hasAudio,
-        audioNotice,
-        estimatedSize,
-        estimatedSizeFormatted,
-        status: 'replay',
-        isLive: false,
-        hasReplay: formats.length > 0,
-        formats,
-        verified: true
-      };
+        entries: [entries[0]],
+        defaultTitle: 'TikTok Video',
+        defaultCreator: 'TikTok User',
+        forceVertical: true
+      });
     } catch (err) {
       return {
         platform: 'TikTok',

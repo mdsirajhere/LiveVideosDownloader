@@ -18,7 +18,8 @@ function mimeType(filePath) {
 
 async function run() {
   console.log('--- Running Frontend Analytics Telemetry Browser Test ---');
-  const captured = { inspectHeaders: null, events: [] };
+  const captured = { inspectHeaders: null, inspectUrls: [], events: [] };
+  let inspectMode = 'normal';
 
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url, 'http://127.0.0.1');
@@ -37,23 +38,41 @@ async function run() {
       return;
     }
     if (reqUrl.pathname === '/api/inspect' && req.method === 'POST') {
-      captured.inspectHeaders = {
-        sid: req.headers['x-lvd-session'] || null,
-        flow: req.headers['x-lvd-flow'] || null
-      };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({
-        platform: 'YouTube',
-        url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
-        title: 'Test 4K Video',
-        creator: 'Tester',
-        status: 'replay',
-        isLive: false,
-        hasReplay: true,
-        hasAudio: true,
-        verified: true,
-        formats: [{ formatId: 'best', resolution: '1080p', ext: 'mp4', label: 'Best Available (1080p)' }]
-      }));
+      let raw = '';
+      req.on('data', c => { raw += c.toString(); });
+      req.on('end', () => {
+        try { captured.inspectUrls.push(JSON.parse(raw).url); } catch {}
+        captured.inspectHeaders = {
+          sid: req.headers['x-lvd-session'] || null,
+          flow: req.headers['x-lvd-flow'] || null
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (inspectMode === 'unverified_bot') {
+          return res.end(JSON.stringify({
+            platform: 'YouTube',
+            url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
+            title: 'Blocked Test Video',
+            creator: 'Tester',
+            status: 'unverified',
+            verified: false,
+            code: 'source_verification_required',
+            formats: [{ formatId: 'best', resolution: 'Best available', ext: 'mp4', label: 'Best available (MP4)' }]
+          }));
+        }
+        return res.end(JSON.stringify({
+          platform: 'YouTube',
+          url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
+          title: 'Test 4K Video',
+          creator: 'Tester',
+          status: 'replay',
+          isLive: false,
+          hasReplay: true,
+          hasAudio: true,
+          verified: true,
+          formats: [{ formatId: 'best', resolution: '1080p', ext: 'mp4', label: 'Best Available (1080p)' }]
+        }));
+      });
+      return;
     }
     if (reqUrl.pathname === '/api/stream-download') {
       const bd = reqUrl.searchParams.get('browserDownload');
@@ -102,7 +121,14 @@ async function run() {
       () => document.getElementById('downloadFeedback')?.dataset.state === 'success',
       { timeout: 6000 }
     );
-    await new Promise(r => setTimeout(r, 300));
+    const waitStart = Date.now();
+    while (
+      (!captured.events.some(e => e.kind === 'download_intent') ||
+        !captured.events.some(e => e.kind === 'download_result')) &&
+      Date.now() - waitStart < 4000
+    ) {
+      await new Promise(r => setTimeout(r, 50));
+    }
 
     const intent = captured.events.find(e => e.kind === 'download_intent');
     const result = captured.events.find(e => e.kind === 'download_result');
@@ -112,10 +138,32 @@ async function run() {
     assert.strictEqual(intent.flowId, captured.inspectHeaders.flow);
     assert.strictEqual(result.eventId, intent.eventId);
     assert.strictEqual(result.status, 'downloaded');
+
+    // Test mobile share-text extraction
+    await page.$eval('#streamUrl', el => { el.value = 'Check out this cool video! https://www.instagram.com/reels/Cop84x6u7CP/)'; });
+    await page.click('#inspectBtn');
+    await page.waitForFunction(
+      () => document.getElementById('streamUrl')?.value === 'https://www.instagram.com/reels/Cop84x6u7CP/',
+      { timeout: 5000 }
+    );
+    assert.strictEqual(captured.inspectUrls[captured.inspectUrls.length - 1], 'https://www.instagram.com/reels/Cop84x6u7CP/');
+
+    // Test ?url= auto-inspect and unverified YouTube bot-check warning UX
+    inspectMode = 'unverified_bot';
+    await page.goto(`http://127.0.0.1:${port}/?url=${encodeURIComponent('https://www.youtube.com/watch?v=LXb3EKWsInQ')}`, {
+      waitUntil: 'domcontentloaded'
+    });
+    await page.waitForFunction(
+      () => document.getElementById('resultStatePill')?.textContent?.includes('Server bot check hit'),
+      { timeout: 5000 }
+    );
+    const btnText = await page.$eval('#downloadBtnText', el => el.textContent);
+    assert.ok(btnText.includes('Retry server'), `Expected Retry server label, got: ${btnText}`);
+
     assert.strictEqual(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join(', ')}`);
 
     console.log('Captured telemetry:', { inspectHeaders: captured.inspectHeaders, eventKinds: captured.events.map(e => `${e.kind}:${e.status || 'pending'}`) });
-    console.log('✓ Frontend Analytics Telemetry Browser Test passed!');
+    console.log('✓ Frontend Analytics Telemetry & UI Fixes Browser Test passed!');
   } finally {
     await browser.close();
     server.close();

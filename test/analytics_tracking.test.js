@@ -412,6 +412,34 @@ async function run() {
     assert.strictEqual(skillSummary.files_downloaded, 5);
     assert.strictEqual(skillSummary.denied_by_restrictions, 4);
 
+    // 8. Additional platforms supported via generic yt-dlp fallback (Reddit, Pinterest, Vimeo)
+    backendHandler = async () => new Response(JSON.stringify({ platform: 'Reddit', status: 'replay', verified: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    await callEdge('/api/inspect', {
+      method: 'POST',
+      headers: { 'X-LVD-Session': 'session07iiiiiii', 'X-LVD-Flow': 'flow0009reddit01' },
+      body: { url: 'https://v.redd.it/demo123' }
+    });
+    const redditRow = sqlite.prepare("SELECT platform, outcome FROM video_flows WHERE flow_id = 'flow0009reddit01'").get();
+    assert.strictEqual(redditRow.platform, 'Reddit');
+    assert.strictEqual(redditRow.outcome, 'tried_ready');
+
+    // Ensure netflix.com never matches 'x.com' pattern
+    backendHandler = async () => new Response(JSON.stringify({ platform: 'Subscription Streaming', status: 'unsupported', officialAppOnly: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    await callEdge('/api/inspect', {
+      method: 'POST',
+      headers: { 'X-LVD-Session': 'session07iiiiiii', 'X-LVD-Flow': 'flow0010netflix1' },
+      body: { url: 'https://www.netflix.com/watch/123' }
+    });
+    const netflixRow = sqlite.prepare("SELECT platform, outcome FROM video_flows WHERE flow_id = 'flow0010netflix1'").get();
+    assert.strictEqual(netflixRow.platform, 'Subscription Streaming');
+    assert.strictEqual(netflixRow.outcome, 'denied_restricted');
+
     // Check Express local fallback /api/analytics/event
     await new Promise((resolve, reject) => {
       const srv = app.listen(0, '127.0.0.1', () => {
