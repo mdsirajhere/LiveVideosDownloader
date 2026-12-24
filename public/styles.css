@@ -1716,7 +1716,7 @@ button, input, select {
   display: block;
   width: auto;
   max-width: 100%;
-  max-height: calc(100vh - 124px);
+  max-height: calc(100vh - 192px);
   height: auto;
   aspect-ratio: 300 / 600;
 }
@@ -1729,14 +1729,30 @@ button, input, select {
   pointer-events: none;
 }
 
-@media (min-width: 1200px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 900px) and (hover: hover) and (pointer: fine) {
+  .site-shell.has-desktop-rail {
+    --center-col: clamp(540px, 54vw, 740px);
+    --side-gutter: calc(50vw - (var(--center-col) / 2));
+    --rail-width: min(316px, calc(var(--side-gutter) - 20px));
+  }
+
+  .site-shell.has-desktop-rail .header-inner,
+  .site-shell.has-desktop-rail .main-content,
+  .site-shell.has-desktop-rail .footer-inner {
+    max-width: var(--center-col);
+  }
+
   .desktop-partner-side {
     display: flex;
     justify-content: center;
     position: fixed;
-    top: clamp(74px, calc(50vh - 300px), 130px);
-    right: max(12px, calc((50vw - 370px - 316px) / 2));
-    width: min(316px, calc(50vw - 370px - 24px));
+    top: max(142px, calc(50vh - 280px));
+    right: calc((var(--side-gutter) - var(--rail-width)) / 2);
+    width: var(--rail-width);
     z-index: 20;
+  }
+
+  .partner-card {
+    max-width: 100%;
   }
 }
