@@ -1675,38 +1675,26 @@ button, input, select {
 }
 
 /* ==========================================================================
-   Non-Intrusive 300x600 Partner Rail Layout
+   Desktop-Only 300x600 Outer-Margin Partner Rail (Zero Mobile/Tablet Display)
    ========================================================================== */
-.home-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 32px;
-}
-
-.home-primary {
-  min-width: 0;
-}
-
-.partner-rail {
-  width: 100%;
-  max-width: 324px;
-  margin: 0 auto;
+.desktop-partner-side {
+  display: none;
 }
 
 .partner-card {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 12px;
+  padding: 8px;
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .partner-label {
-  font-size: 0.68rem;
+  font-size: 0.65rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1715,8 +1703,6 @@ button, input, select {
 
 .partner-banner-frame {
   position: relative;
-  width: 100%;
-  max-width: 300px;
   border-radius: var(--radius-md);
   overflow: hidden;
   line-height: 0;
@@ -1724,14 +1710,15 @@ button, input, select {
 
 .partner-banner-link {
   display: block;
-  width: 100%;
 }
 
 .partner-banner-link img {
   display: block;
-  width: 100%;
-  max-width: 300px;
+  width: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 124px);
   height: auto;
+  aspect-ratio: 300 / 600;
 }
 
 .partner-pixel {
@@ -1742,24 +1729,14 @@ button, input, select {
   pointer-events: none;
 }
 
-@media (min-width: 1120px) {
-  .site-shell.has-partner-rail .header-inner,
-  .main-content.home-main,
-  .site-shell.has-partner-rail .footer-inner {
-    max-width: 1120px;
-  }
-
-  .home-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 740px) 324px;
-    gap: 32px;
-    align-items: start;
-    justify-content: space-between;
-  }
-
-  .partner-rail {
-    position: sticky;
-    top: 24px;
-    margin: 0;
+@media (min-width: 1200px) and (hover: hover) and (pointer: fine) {
+  .desktop-partner-side {
+    display: flex;
+    justify-content: center;
+    position: fixed;
+    top: clamp(74px, calc(50vh - 300px), 130px);
+    right: max(12px, calc((50vw - 370px - 316px) / 2));
+    width: min(316px, calc(50vw - 370px - 24px));
+    z-index: 20;
   }
 }
