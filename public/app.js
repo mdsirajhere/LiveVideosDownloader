@@ -141,33 +141,16 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // URL Sanitization & Mobile Share-Text Extraction
-  // =========================================================================
-  function extractUrlFromInput(rawValue) {
-    const trimmed = String(rawValue || '').trim();
-    if (!trimmed) return '';
-    const urlMatch = trimmed.match(/https?:\/\/[^\s<>"'`]+/i);
-    if (urlMatch) {
-      return urlMatch[0].replace(/[),.;!?]+$/, '');
-    }
-    if (!/\s/.test(trimmed) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(trimmed)) {
-      return `https://${trimmed}`;
-    }
-    return trimmed;
-  }
-
-  // =========================================================================
   // Clipboard Paste Helper
   // =========================================================================
   pasteBtn.addEventListener('click', async () => {
     try {
       const text = await navigator.clipboard.readText();
-      const extracted = extractUrlFromInput(text);
-      if (extracted) {
-        streamUrlInput.value = extracted;
+      if (text && text.trim()) {
+        streamUrlInput.value = text.trim();
         streamUrlInput.setAttribute('aria-invalid', 'false');
         hideStatus();
-        inspectStream(extracted);
+        inspectStream(text.trim());
       }
     } catch {
       streamUrlInput.focus();
@@ -192,7 +175,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   urlForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const url = extractUrlFromInput(streamUrlInput.value);
+    const url = streamUrlInput.value.trim();
 
     // 1. Empty input validation
     if (!url) {
@@ -202,8 +185,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // 2. Normalize shared captions down to clean URL and proceed
-    streamUrlInput.value = url;
+    // 2. Clear invalid attribute and proceed
     streamUrlInput.setAttribute('aria-invalid', 'false');
     inspectStream(url);
   });
@@ -266,10 +248,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
           }
         }
-        const fallbackMsg = data.code === 'source_verification_required'
-          ? 'YouTube blocked the shared download server with a bot check. Retry shortly, or try Instagram, Facebook, X, TikTok, Twitch, Reddit, or Vimeo links.'
-          : 'YouTube temporary verification required. Please wait a moment and click "Get video" again.';
-        showStatus(data.error || fallbackMsg, 'warning');
+        showStatus(data.error || 'YouTube temporary verification required. Please wait a moment and click "Get video" again.', 'warning');
         return;
       }
 
@@ -465,12 +444,10 @@ document.addEventListener('DOMContentLoaded', () => {
       return { ...format, resolution, label: `${resolution} (${format.width}x${format.height})`, companionOnly: true };
     });
     data.formats = [...(data.formats || []), ...companionFormats];
-    data.companionRescued = true;
-    resultStatePill.textContent = '✓ Ready in companion';
-    resultStatePill.className = 'meta-tag tag-replay';
+    resultStatePill.textContent = 'Quality options available in companion';
     if (currentMode === 'video') {
       const selected = formatSelect.value;
-      setMode('video');
+      populateVideoFormats();
       formatSelect.value = selected;
       updateDownloadButtonLabel();
     }
@@ -509,10 +486,7 @@ document.addEventListener('DOMContentLoaded', () => {
       resultStatePill.textContent = '🔴 Live now';
       resultStatePill.className = 'meta-tag tag-live';
     } else {
-      const isUnverifiedBot = data.status === 'unverified' && (data.code === 'source_verification_required' || data.code === 'source_refused');
-      resultStatePill.textContent = isUnverifiedBot
-        ? '⚠ Server bot check hit'
-        : (data.status === 'unverified' ? 'Download availability unverified' : '● Ready to save');
+      resultStatePill.textContent = data.status === 'unverified' ? 'Download availability unverified' : '● Ready to save';
       resultStatePill.className = data.status === 'unverified' ? 'meta-tag tag-unverified' : 'meta-tag tag-replay';
     }
 
@@ -611,16 +585,10 @@ document.addEventListener('DOMContentLoaded', () => {
       tabAudio.setAttribute('aria-selected', 'false');
 
       const i18n = window.LiveVideoDownloaderI18n || window.StreamVaultI18n;
-      if (currentMetadata?.status === 'unverified' && !currentMetadata.companionRescued) {
-        if (currentMetadata.code === 'source_verification_required' || currentMetadata.code === 'source_refused') {
-          audioStatusBadge.classList.add('is-silent');
-          audioStatusHeadline.textContent = '⚠ YouTube flagged our shared server IP';
-          audioStatusDescription.textContent = 'YouTube is asking the server for bot verification, so direct YouTube downloads from this server may fail right now. You can still retry below, use the browser Companion Extension, or download from Instagram, Facebook, X, TikTok, Twitch, Reddit, or Vimeo.';
-        } else {
-          audioStatusBadge.classList.remove('is-silent');
-          audioStatusHeadline.textContent = 'Audio availability unverified';
-          audioStatusDescription.textContent = 'The source will be checked when the download starts.';
-        }
+      if (currentMetadata?.status === 'unverified') {
+        audioStatusBadge.classList.remove('is-silent');
+        audioStatusHeadline.textContent = 'Audio availability unverified';
+        audioStatusDescription.textContent = 'The source will be checked when the download starts.';
       } else if (!hasAudio) {
         audioStatusBadge.classList.add('is-silent');
         if (currentMetadata?.platform === 'Instagram') {
@@ -741,11 +709,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       const dlText = i18n ? i18n.t('btn_download_mp4') : 'Download MP4';
       const audioText = hasAudio ? (i18n ? i18n.t('with_sound') : 'With Sound') : (i18n ? i18n.t('silent_source') : 'Silent Source');
-      const details = currentMetadata.status === 'unverified' && !currentMetadata.companionRescued
-        ? (currentMetadata.code === 'source_verification_required' || currentMetadata.code === 'source_refused'
-          ? `${resText} · Retry server`
-          : resText)
-        : `${resText} · ${audioText}`;
+      const details = currentMetadata.status === 'unverified' ? resText : `${resText} · ${audioText}`;
       downloadBtnText.textContent = `${dlText} (${details})`;
     }
   }
@@ -1140,10 +1104,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function showDownloadError(message) {
     downloadFeedback.dataset.state = 'error';
     feedbackTitle.textContent = 'Download unavailable';
-    const isYtBot = currentMetadata?.platform === 'YouTube' && /verification|refused|not a bot/i.test(String(message || ''));
-    feedbackBody.textContent = isYtBot
-      ? `${message} Instagram, Facebook, X, TikTok, Twitch, Reddit, and Vimeo links work directly on our server.`
-      : message;
+    feedbackBody.textContent = message;
   }
 
   copyLinkBtn.addEventListener('click', () => {
@@ -1382,14 +1343,13 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('lvd:langChange', onLangChange);
   window.addEventListener('streamvault:langChange', onLangChange);
 
-  // Auto-fill and inspect if ?url= is passed (e.g. from companion browser extension or shared link)
+  // Auto-fill and inspect if ?url= is passed (e.g. from companion browser extension)
   try {
     const params = new URLSearchParams(window.location.search);
-    const prefillUrl = extractUrlFromInput(params.get('url'));
-    if (prefillUrl && streamUrlInput && urlForm) {
-      streamUrlInput.value = prefillUrl;
-      streamUrlInput.setAttribute('aria-invalid', 'false');
-      inspectStream(prefillUrl);
+    const prefillUrl = params.get('url');
+    if (prefillUrl && urlInput && inspectForm) {
+      urlInput.value = prefillUrl;
+      inspectForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     }
   } catch {}
 });

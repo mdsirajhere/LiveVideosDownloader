@@ -13,47 +13,16 @@ function isBotRequest(request) {
   return !ua || BOT_UA_RE.test(ua);
 }
 
-const EDGE_PLATFORM_PATTERNS = [
-  [['youtube.com', 'youtu.be'], 'YouTube'],
-  [['instagram.com', 'instagr.am'], 'Instagram'],
-  [['tiktok.com'], 'TikTok'],
-  [['x.com', 'twitter.com', 't.co'], 'X'],
-  [['facebook.com', 'fb.watch', 'fb.com'], 'Facebook'],
-  [['twitch.tv'], 'Twitch'],
-  [['reddit.com', 'redd.it', 'v.redd.it'], 'Reddit'],
-  [['pinterest.', 'pin.it'], 'Pinterest'],
-  [['threads.net', 'threads.com'], 'Threads'],
-  [['vimeo.com'], 'Vimeo'],
-  [['dailymotion.com', 'dai.ly'], 'Dailymotion'],
-  [['snapchat.com'], 'Snapchat'],
-  [['linkedin.com', 'lnkd.in'], 'LinkedIn'],
-  [['bilibili.com', 'b23.tv'], 'Bilibili'],
-  [['rumble.com'], 'Rumble'],
-  [['kick.com'], 'Kick'],
-  [['soundcloud.com'], 'SoundCloud'],
-  [['streamable.com'], 'Streamable'],
-  [['imgur.com'], 'Imgur'],
-  [['tumblr.com'], 'Tumblr'],
-  [['vk.com', 'vkvideo.ru'], 'VK'],
-  [['ok.ru'], 'OK.ru'],
-  [['ted.com'], 'TED'],
-  [['bandcamp.com'], 'Bandcamp'],
-  [['bsky.app'], 'Bluesky'],
-  [['t.me', 'telegram.org', 'telegram.me'], 'Telegram'],
-  [['sharechat.com'], 'ShareChat'],
-  [['drive.google.com'], 'Google Drive'],
-  [['terabox.com', '1024terabox.com', 'teraboxapp.com'], 'Terabox']
-];
-
 function detectPlatform(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     const host = parsed.hostname.toLowerCase();
-    for (const [patterns, label] of EDGE_PLATFORM_PATTERNS) {
-      if (patterns.some((p) => (p.endsWith('.') ? host.includes(p) : host === p || host.endsWith(`.${p}`)))) {
-        return label;
-      }
-    }
+    if (host.includes('youtube.com') || host === 'youtu.be') return 'YouTube';
+    if (host.includes('instagram.com') || host.includes('instagr.am')) return 'Instagram';
+    if (host.includes('tiktok.com')) return 'TikTok';
+    if (host === 'x.com' || host.endsWith('.x.com') || host.includes('twitter.com') || host === 't.co') return 'X';
+    if (host.includes('facebook.com') || host.includes('fb.watch') || host === 'fb.com') return 'Facebook';
+    if (host.includes('twitch.tv')) return 'Twitch';
     if (rawUrl.includes('.m3u8')) return 'HLS';
   } catch {}
   return 'Other';
