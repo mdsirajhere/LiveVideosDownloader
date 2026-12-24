@@ -182,7 +182,7 @@
   </script>
 </head>
 <body>
-  <div class="site-shell">
+  <div class="site-shell has-partner-rail">
     <!-- Clean Minimal Navigation Header -->
     <header class="site-header">
       <div class="header-inner">
@@ -221,14 +221,16 @@
               <option value="id">Bahasa Indonesia</option>
             </select>
           </div>
-          <span class="badge-free" data-i18n="badge_free">100% Free • No Ads</span>
+          <span class="badge-free" data-i18n="badge_free">100% Free • No Pop-ups</span>
         </div>
       </div>
     </header>
 
     <!-- Main Content Container -->
-    <main class="main-content">
-      <!-- Downloader Form Hero (First Screen) -->
+    <main class="main-content home-main">
+      <div class="home-layout">
+        <div class="home-primary">
+          <!-- Downloader Form Hero (First Screen) -->
       <section class="downloader-hero" aria-label="Video Downloader">
         <h1 class="page-title" data-i18n="hero_title">Download video with sound</h1>
         <p class="page-subtitle" data-i18n="hero_subtitle">Paste any video, Short, Reel, or broadcast link from YouTube, Instagram, Facebook, X, TikTok, or Twitch. Save up to 4K or capture live streams with guaranteed sound.</p>
@@ -488,11 +490,44 @@
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
               </svg>
             </div>
-            <h3 class="fact-title" data-i18n="fact4_title">Clean & Ad-Free</h3>
+            <h3 class="fact-title" data-i18n="fact4_title">Clean &amp; Pop-up Free</h3>
             <p class="fact-text" data-i18n="fact4_desc">No deceptive download buttons, pop-ups, or spam redirects. No subscription paywalls locking 1080p quality behind "Pro" tiers.</p>
           </div>
         </div>
       </section>
+        </div>
+
+        <!-- Non-intrusive 300x600 Partner Rail (Right column on wide desktop, centered below info on mobile) -->
+        <aside class="partner-rail" aria-label="Sponsored partner">
+          <div class="partner-card">
+            <span class="partner-label" data-i18n="partner_sponsored">Sponsored Partner</span>
+            <div class="partner-banner-frame">
+              <a
+                rel="sponsored noopener noreferrer"
+                href="https://bigrock-in.sjv.io/c/2565465/3925489/5632"
+                target="_blank"
+                id="3925489"
+                class="partner-banner-link"
+              >
+                <img
+                  src="https://a.impactradius-go.com/display-ad/5632-3925489"
+                  alt="Get 5X Faster Web Hosting with BigRock"
+                  width="300"
+                  height="600"
+                >
+              </a>
+              <img
+                height="0"
+                width="0"
+                src="https://bigrock-in.sjv.io/i/2565465/3925489/5632"
+                alt=""
+                aria-hidden="true"
+                class="partner-pixel"
+              >
+            </div>
+          </div>
+        </aside>
+      </div>
     </main>
 
     <!-- Comprehensive Trust Footer -->
@@ -508,7 +543,7 @@
               </svg>
               <strong>Live Video Downloader</strong>
             </div>
-            <p class="footer-desc" data-i18n="footer_desc">An open, ad-free web utility for downloading public videos and streams with full synchronized audio.</p>
+            <p class="footer-desc" data-i18n="footer_desc">An open, pop-up-free web utility for downloading public videos and streams with full synchronized audio.</p>
             <p class="footer-disclaimer" data-i18n="footer_disclaimer">Live Video Downloader is an independent browser tool and is not affiliated with, authorized, or endorsed by YouTube, Google LLC, Twitch, or Meta.</p>
             <div class="lang-picker-footer">
               <div class="lang-picker-wrapper">
@@ -562,7 +597,7 @@
     </footer>
   </div>
 
-  <script src="/i18n.js?v=20261213.2"></script>
+  <script src="/i18n.js?v=20261224.1"></script>
   <script src="/app.js?v=20261220.1"></script>
 </body>
 </html>

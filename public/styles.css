@@ -1673,3 +1673,93 @@ button, input, select {
     gap: 36px;
   }
 }
+
+/* ==========================================================================
+   Non-Intrusive 300x600 Partner Rail Layout
+   ========================================================================== */
+.home-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.home-primary {
+  min-width: 0;
+}
+
+.partner-rail {
+  width: 100%;
+  max-width: 324px;
+  margin: 0 auto;
+}
+
+.partner-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.partner-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.partner-banner-frame {
+  position: relative;
+  width: 100%;
+  max-width: 300px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  line-height: 0;
+}
+
+.partner-banner-link {
+  display: block;
+  width: 100%;
+}
+
+.partner-banner-link img {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+}
+
+.partner-pixel {
+  position: absolute;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (min-width: 1120px) {
+  .site-shell.has-partner-rail .header-inner,
+  .main-content.home-main,
+  .site-shell.has-partner-rail .footer-inner {
+    max-width: 1120px;
+  }
+
+  .home-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 740px) 324px;
+    gap: 32px;
+    align-items: start;
+    justify-content: space-between;
+  }
+
+  .partner-rail {
+    position: sticky;
+    top: 24px;
+    margin: 0;
+  }
+}
