@@ -37,23 +37,48 @@ async function run() {
       return;
     }
     if (reqUrl.pathname === '/api/inspect' && req.method === 'POST') {
-      captured.inspectHeaders = {
-        sid: req.headers['x-lvd-session'] || null,
-        flow: req.headers['x-lvd-flow'] || null
-      };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({
-        platform: 'YouTube',
-        url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
-        title: 'Test 4K Video',
-        creator: 'Tester',
-        status: 'replay',
-        isLive: false,
-        hasReplay: true,
-        hasAudio: true,
-        verified: true,
-        formats: [{ formatId: 'best', resolution: '1080p', ext: 'mp4', label: 'Best Available (1080p)' }]
-      }));
+      let body = '';
+      req.on('data', c => { body += c.toString(); });
+      req.on('end', () => {
+        let reqUrlVal = '';
+        try { reqUrlVal = JSON.parse(body).url || ''; } catch {}
+        captured.inspectHeaders = {
+          sid: req.headers['x-lvd-session'] || null,
+          flow: req.headers['x-lvd-flow'] || null
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (reqUrlVal.includes('4kdemo')) {
+          return res.end(JSON.stringify({
+            platform: 'YouTube',
+            url: reqUrlVal,
+            title: 'Demo 4K Video',
+            creator: 'Tester',
+            status: 'replay',
+            isLive: false,
+            hasReplay: true,
+            hasAudio: true,
+            verified: true,
+            formats: [
+              { formatId: 'best', tier: 2160, resolution: 'Best Available (2160p 4K)', ext: 'mp4', label: 'Best Available (2160p 4K)' },
+              { formatId: '2160p', tier: 2160, resolution: '2160p 4K', ext: 'mp4', label: '2160p 4K' },
+              { formatId: '1080p', tier: 1080, resolution: '1080p Full HD', ext: 'mp4', label: '1080p Full HD' }
+            ]
+          }));
+        }
+        return res.end(JSON.stringify({
+          platform: 'YouTube',
+          url: 'https://www.youtube.com/watch?v=LXb3EKWsInQ',
+          title: 'Test 4K Video',
+          creator: 'Tester',
+          status: 'replay',
+          isLive: false,
+          hasReplay: true,
+          hasAudio: true,
+          verified: true,
+          formats: [{ formatId: 'best', resolution: '1080p', ext: 'mp4', label: 'Best Available (1080p)' }]
+        }));
+      });
+      return;
     }
     if (reqUrl.pathname === '/api/stream-download') {
       const bd = reqUrl.searchParams.get('browserDownload');
@@ -102,7 +127,14 @@ async function run() {
       () => document.getElementById('downloadFeedback')?.dataset.state === 'success',
       { timeout: 6000 }
     );
-    await new Promise(r => setTimeout(r, 300));
+    const waitStart = Date.now();
+    while (
+      (!captured.events.some(e => e.kind === 'download_intent') ||
+        !captured.events.some(e => e.kind === 'download_result')) &&
+      Date.now() - waitStart < 4000
+    ) {
+      await new Promise(r => setTimeout(r, 50));
+    }
 
     const intent = captured.events.find(e => e.kind === 'download_intent');
     const result = captured.events.find(e => e.kind === 'download_result');
@@ -112,6 +144,17 @@ async function run() {
     assert.strictEqual(intent.flowId, captured.inspectHeaders.flow);
     assert.strictEqual(result.eventId, intent.eventId);
     assert.strictEqual(result.status, 'downloaded');
+
+    // Verify 4K videos default to 1080p to save proxy bandwidth while keeping 4K selectable
+    await page.$eval('#streamUrl', el => { el.value = 'https://www.youtube.com/watch?v=4kdemo12345'; });
+    await page.click('#inspectBtn');
+    await page.waitForFunction(
+      () => document.getElementById('resultTitle')?.textContent === 'Demo 4K Video',
+      { timeout: 5000 }
+    );
+    const defaultQuality = await page.$eval('#formatSelect', el => el.value);
+    assert.strictEqual(defaultQuality, '1080p', '4K videos should default to 1080p while keeping 4K in dropdown');
+
     assert.strictEqual(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join(', ')}`);
 
     console.log('Captured telemetry:', { inspectHeaders: captured.inspectHeaders, eventKinds: captured.events.map(e => `${e.kind}:${e.status || 'pending'}`) });

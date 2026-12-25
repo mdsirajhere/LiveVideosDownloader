@@ -2,7 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { isYouTubeUrl, youtubeArgs, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
+const { isYouTubeUrl, youtubeArgs, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -313,7 +313,7 @@ class StreamService {
 
     let upstreamError = '';
     let configuredFailure;
-    for (const { args: strategy, startupTimeout, requireAudioFirst } of strategies) {
+    for (const { args: strategy, startupTimeout, requireAudioFirst, proxy } of strategies) {
       if (res.destroyed) return;
       const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
@@ -326,9 +326,14 @@ class StreamService {
       const ffmpegArgs = buildFfmpegArgs(Boolean(requireAudioFirst));
       const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
       upstreamError += result;
-      if (res.headersSent || res.destroyed) return;
+      if (res.headersSent || res.destroyed) {
+        if (isYouTube && res.headersSent) markYouTubeProxyResult(proxy, null);
+        return;
+      }
       if (isYouTube) {
-        if (strategy.includes('--cookies')) configuredFailure = youtubeFailure(result);
+        const failCode = youtubeFailure(result);
+        markYouTubeProxyResult(proxy, failCode);
+        if (strategy.includes('--cookies')) configuredFailure = failCode;
         logYouTubeFailure('download', strategy, result);
       }
     }

@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, youtubeAttempts, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
+const { isYouTubeUrl, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
 
 const execFileAsync = promisify(execFile);
 
@@ -53,7 +53,7 @@ class YouTubeAdapter extends BaseAdapter {
     const metadata = { platform: 'YouTube', url };
     let failureCode;
 
-    for (const { args, startupTimeout } of youtubeAttempts()) {
+    for (const { args, startupTimeout, proxy } of youtubeAttempts()) {
       try {
         const { stdout } = await execFileAsync(config.ytdlpPath, [
           ...args, ...youtubeSizeInspectionArgs(), '--dump-single-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
@@ -64,6 +64,7 @@ class YouTubeAdapter extends BaseAdapter {
           format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'
         );
         if (mediaFormats.length === 0) throw new Error('No media formats returned');
+        markYouTubeProxyResult(proxy, null);
 
         const isLive = Boolean(data.is_live);
         const selections = isLive ? undefined : selectedReplayFormats(data);
@@ -93,6 +94,7 @@ class YouTubeAdapter extends BaseAdapter {
       } catch (err) {
         const details = err.killed ? 'startup timeout' : (err.stderr || err.message);
         failureCode = youtubeFailure(details);
+        markYouTubeProxyResult(proxy, failureCode);
         if (failureCode === 'source_unavailable') {
           return {
             ...metadata,

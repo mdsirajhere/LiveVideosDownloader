@@ -644,6 +644,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (f.companionOnly) opt.dataset.companionOnly = 'true';
         formatSelect.appendChild(opt);
       });
+      const topOpt = formats[0];
+      const topIsAbove1080 = topOpt && (topOpt.tier >= 1440 || /4k|2160|1440/i.test(topOpt.resolution || topOpt.label || ''));
+      const opt1080 = topIsAbove1080 && formats.find(f => f.formatId === '1080p' && !f.companionOnly);
+      if (opt1080) {
+        formatSelect.value = '1080p';
+      }
     } else {
       const opt = document.createElement('option');
       opt.value = 'best';

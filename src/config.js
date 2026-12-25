@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('node:os');
+const { parseProxyList, createProxyPool } = require('./proxyPool');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
 // Guarantee /opt/homebrew/bin and /usr/local/bin are always in PATH for yt-dlp & ffmpeg
@@ -62,6 +63,15 @@ function loadCookiesFromEnv(rawValue, prefix, domainPattern) {
   return null;
 }
 
+const proxyUrls = (() => {
+  const list = parseProxyList(process.env.PROXY_URLS, process.env.PROXY_URL);
+  if (list.length > 0) {
+    console.log(`[Config] Loaded ${list.length} proxy endpoint(s).`);
+  }
+  return list;
+})();
+const proxyPool = createProxyPool(proxyUrls);
+
 const config = {
   port: parseInt(process.env.PORT || '3000', 10),
   host: process.env.HOST || '0.0.0.0',
@@ -78,7 +88,11 @@ const config = {
   ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
   replayAudioBitrateKbps: 192,
   nodePath: process.env.YTDLP_NODE_PATH || process.execPath,
-  proxyUrl: process.env.PROXY_URL || null,
+  proxyUrls,
+  proxyPool,
+  get proxyUrl() {
+    return this.proxyPool.peek();
+  },
   cookiesPath: (() => {
     const fromEnv = loadCookiesFromEnv(
       process.env.YOUTUBE_COOKIES,

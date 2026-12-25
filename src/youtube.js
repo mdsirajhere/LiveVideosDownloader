@@ -2,6 +2,7 @@ const config = require('./config');
 
 const replaySort = 'res,vcodec:h264,acodec:aac';
 const replayTiers = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+const IP_LEVEL_FAILURES = new Set(['source_verification_required', 'source_refused', 'source_timeout']);
 
 function youtubeReplayFormatSpec(formatId = 'best') {
   if (formatId === 'best' || !formatId) return 'bv*+ba/b';
@@ -32,20 +33,50 @@ function isYouTubeUrl(url) {
   }
 }
 
-function youtubeArgs(useCookies = true) {
+function youtubeArgs(useCookies = true, proxyOverride) {
   const args = ['--ignore-config', '--no-js-runtimes', '--js-runtimes', `node:${config.nodePath}`];
-  if (config.proxyUrl) args.push('--proxy', config.proxyUrl);
+  const proxy = proxyOverride !== undefined ? proxyOverride : config.proxyUrl;
+  if (proxy) args.push('--proxy', proxy);
   if (useCookies && config.cookiesPath) args.push('--cookies', config.cookiesPath);
   return args;
 }
 
 function youtubeAttempts() {
-  if (!config.cookiesPath) return [{ args: youtubeArgs(false), startupTimeout: 24000 }];
+  const proxies = config.proxyPool ? config.proxyPool.pick(3) : (config.proxyUrl ? [config.proxyUrl] : []);
+
+  if (proxies.length > 1) {
+    const attempts = proxies.map((proxy, idx) => ({
+      args: youtubeArgs(false, proxy),
+      startupTimeout: idx === 0 ? 14000 : 12000,
+      proxy
+    }));
+    if (config.cookiesPath) {
+      const cookieProxy = proxies[proxies.length - 1];
+      attempts.push({ args: youtubeArgs(true, cookieProxy), startupTimeout: 36000, proxy: cookieProxy });
+    }
+    return attempts;
+  }
+
+  const singleProxy = proxies[0] || null;
+  if (!config.cookiesPath) {
+    return [{ args: youtubeArgs(false, singleProxy), startupTimeout: 24000, proxy: singleProxy }];
+  }
   return [
-    { args: youtubeArgs(false), startupTimeout: 12000 },
+    { args: youtubeArgs(false, singleProxy), startupTimeout: 12000, proxy: singleProxy },
     // A newly started server can still be preparing the YouTube connection after 28 seconds.
-    { args: youtubeArgs(true), startupTimeout: 42000 }
+    { args: youtubeArgs(true, singleProxy), startupTimeout: 42000, proxy: singleProxy }
   ];
+}
+
+function markYouTubeProxyResult(proxy, failureCode) {
+  if (!proxy || !config.proxyPool) return;
+  if (!failureCode) {
+    config.proxyPool.markSuccess(proxy);
+    return;
+  }
+  if (IP_LEVEL_FAILURES.has(failureCode)) {
+    config.proxyPool.markCooldown(proxy);
+  }
 }
 
 function youtubeFailure(details) {
@@ -69,6 +100,7 @@ module.exports = {
   isYouTubeUrl,
   youtubeArgs,
   youtubeAttempts,
+  markYouTubeProxyResult,
   youtubeFailure,
   logYouTubeFailure,
   youtubeReplayFormatArgs,
