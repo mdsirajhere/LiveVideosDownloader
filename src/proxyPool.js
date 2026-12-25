@@ -61,12 +61,14 @@ function parseProxyList(...rawValues) {
 function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
   const urls = Array.isArray(proxies) ? [...proxies] : [];
   const cooldownUntil = new Map();
+  const provenProxies = new Map();
   let cursor = 0;
 
   function pick(limit = 1, { advance = true } = {}) {
     if (urls.length === 0) return [];
     const want = Math.max(1, Math.min(limit, urls.length));
     const now = Date.now();
+    const provenHealthy = [];
     const healthy = [];
     const cooled = [];
 
@@ -76,7 +78,11 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
       const until = cooldownUntil.get(url) || 0;
       if (until <= now) {
         cooldownUntil.delete(url);
-        healthy.push(url);
+        if (provenProxies.has(url)) {
+          provenHealthy.push(url);
+        } else {
+          healthy.push(url);
+        }
       } else {
         cooled.push({ url, until });
       }
@@ -86,12 +92,13 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
       cursor = (cursor + 1) % urls.length;
     }
 
-    if (healthy.length >= want) {
-      return healthy.slice(0, want);
+    const orderedHealthy = [...provenHealthy, ...healthy];
+    if (orderedHealthy.length >= want) {
+      return orderedHealthy.slice(0, want);
     }
 
     cooled.sort((a, b) => a.until - b.until);
-    return [...healthy, ...cooled.map(entry => entry.url)].slice(0, want);
+    return [...orderedHealthy, ...cooled.map(entry => entry.url)].slice(0, want);
   }
 
   function next() {
@@ -102,14 +109,19 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
     return pick(1, { advance: false })[0] || null;
   }
 
-  function markCooldown(proxyUrl) {
+  function markCooldown(proxyUrl, customCooldownMs = cooldownMs) {
     if (!proxyUrl || !urls.includes(proxyUrl)) return;
-    cooldownUntil.set(proxyUrl, Date.now() + cooldownMs);
+    provenProxies.delete(proxyUrl);
+    const duration = Number.isFinite(customCooldownMs) && customCooldownMs > 0 ? customCooldownMs : cooldownMs;
+    cooldownUntil.set(proxyUrl, Date.now() + duration);
   }
 
   function markSuccess(proxyUrl) {
     if (!proxyUrl) return;
     cooldownUntil.delete(proxyUrl);
+    if (urls.includes(proxyUrl)) {
+      provenProxies.set(proxyUrl, Date.now());
+    }
   }
 
   return {

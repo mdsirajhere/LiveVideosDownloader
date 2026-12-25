@@ -1,7 +1,11 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { normalizeProxyEntry, parseProxyList, createProxyPool } = require('../src/proxyPool');
 const config = require('../src/config');
 const youtube = require('../src/youtube');
+const YouTubeAdapter = require('../src/adapters/youtubeAdapter');
 
 async function run() {
   console.log('--- Running Webshare Multi-Proxy Pool & YouTube Attempts Unit Tests ---');
@@ -35,20 +39,32 @@ async function run() {
   ]);
   console.log('  ✓ Webshare multiline list + URL deduplication verified.');
 
-  // 2. Round-robin + cooldown + recovery
-  const pool = createProxyPool(parsed, 60000);
+  // 2. Round-robin + cooldown + proven-proxy prioritization
+  const pool = createProxyPool(parsed, 120);
   const firstPick = pool.pick(3);
   assert.strictEqual(firstPick.length, 3);
   assert.strictEqual(firstPick[0], parsed[0]);
 
-  // Put first proxy on cooldown and check it moves behind healthy proxies
-  pool.markCooldown(parsed[0]);
+  // Mark parsed[2] as proven working; it should float ahead of untested healthy proxies
+  pool.markSuccess(parsed[2]);
+  const prioritized = pool.pick(3);
+  assert.strictEqual(prioritized[0], parsed[2], 'Proven healthy proxy should lead pick order');
+
+  // Put parsed[2] on cooldown; proven status must clear and move behind healthy proxies
+  pool.markCooldown(parsed[2]);
   const afterFail = pool.pick(3);
-  assert.ok(!afterFail.includes(parsed[0]), 'Cooled-down proxy should be skipped while 3 healthy proxies exist');
+  assert.ok(!afterFail.includes(parsed[2]), 'Cooled-down proxy should be skipped while 3 healthy proxies exist');
+
+  // Custom longer timeout cooldown overrides default cooldown cleanly
+  pool.markCooldown(parsed[0], 5000);
+  await new Promise(resolve => setTimeout(resolve, 160));
+  const afterShortWait = pool.pick(3);
+  assert.ok(afterShortWait.includes(parsed[2]), 'Default short cooldown should recover after expiry');
+  assert.ok(!afterShortWait.includes(parsed[0]), 'Extended timeout cooldown must still exclude timed-out proxy');
 
   pool.markSuccess(parsed[0]);
   assert.strictEqual(pool.peek().startsWith('http'), true);
-  console.log('  ✓ Round-robin rotation, cooldown skip, and recovery verified.');
+  console.log('  ✓ Round-robin rotation, proven prioritization, and tiered cooldowns verified.');
 
   // 3. YouTube attempts integration with config.proxyPool
   const origPool = config.proxyPool;
@@ -64,18 +80,22 @@ async function run() {
     assert.strictEqual(new Set(attempts.map(a => a.proxy)).size, 4, 'Each inspect attempt should use a distinct sticky proxy');
     for (const a of attempts) {
       assert.ok(a.args.includes('--proxy'), 'Attempt args must include --proxy');
-      assert.ok(a.startupTimeout >= 26000, 'Inspect timeout should accommodate Render CPU + proxy overhead');
+      assert.ok(a.startupTimeout >= 28000, 'Inspect timeout should accommodate Render CPU + proxy overhead');
     }
 
     const dlAttempts = youtube.youtubeAttempts({ mode: 'download' });
     assert.strictEqual(dlAttempts.length, 3);
-    assert.ok(dlAttempts.every(a => a.startupTimeout >= 36000), 'Download startup timeout must accommodate full pipeline');
+    assert.ok(dlAttempts.every(a => a.startupTimeout >= 40000), 'Download startup timeout must accommodate full pipeline');
 
     assert.strictEqual(youtube.maskProxyHost('http://secret_user:secret_pass@198.23.239.134:6540'), '198.23.239.134');
 
     youtube.markYouTubeProxyResult(attempts[0].proxy, 'source_verification_required');
     const nextAttempts = youtube.youtubeAttempts({ mode: 'download' });
     assert.ok(!nextAttempts.map(a => a.proxy).includes(attempts[0].proxy), 'Flagged proxy must cool down immediately');
+
+    youtube.markYouTubeProxyResult(attempts[1].proxy, 'source_timeout');
+    const topTwo = config.proxyPool.pick(2);
+    assert.ok(!topTwo.includes(attempts[0].proxy) && !topTwo.includes(attempts[1].proxy), 'Timed-out and flagged proxies must cool down behind healthy proxies');
 
     // Empty pool fallback preserves single no-proxy attempt
     config.proxyUrls = [];
@@ -88,6 +108,36 @@ async function run() {
     config.proxyPool = origPool;
     config.proxyUrls = origUrls;
     config.cookiesPath = origCookies;
+  }
+
+  // 4. Detached process-group timeout kills both parent and child processes without orphaning
+  if (process.platform !== 'win32') {
+    const pidFile = path.join(os.tmpdir(), `lvd-child-pid-${Date.now()}.txt`);
+    const childScript = `
+      const { spawn } = require('child_process');
+      const fs = require('fs');
+      const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(grand.pid));
+      setInterval(() => {}, 1000);
+    `;
+    let timedOutErr = null;
+    try {
+      await YouTubeAdapter._runDetachedCommand(process.execPath, ['-e', childScript], 250);
+    } catch (err) {
+      timedOutErr = err;
+    }
+    assert.ok(timedOutErr && timedOutErr.killed === true, 'Timeout must reject with killed=true');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const grandPid = parseInt(fs.readFileSync(pidFile, 'utf8'), 10);
+    fs.unlinkSync(pidFile);
+    let alive = true;
+    try {
+      process.kill(grandPid, 0);
+    } catch {
+      alive = false;
+    }
+    assert.strictEqual(alive, false, 'Process-group SIGKILL must terminate child subprocesses cleanly');
+    console.log('  ✓ Detached process-group timeout cleanup verified (zero orphan leak).');
   }
 
   console.log('✓ All Proxy Pool & YouTube Attempt tests passed!');

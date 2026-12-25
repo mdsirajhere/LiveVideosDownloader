@@ -3,6 +3,7 @@ const config = require('./config');
 const replaySort = 'res,vcodec:h264,acodec:aac';
 const replayTiers = [2160, 1440, 1080, 720, 480, 360, 240, 144];
 const IP_LEVEL_FAILURES = new Set(['source_verification_required', 'source_refused', 'source_timeout']);
+const TIMEOUT_COOLDOWN_MS = 15 * 60 * 1000;
 
 function youtubeReplayFormatSpec(formatId = 'best') {
   if (formatId === 'best' || !formatId) return 'bv*+ba/b';
@@ -56,8 +57,8 @@ function youtubeAttempts({ mode = 'inspect' } = {}) {
   const proxies = config.proxyPool ? config.proxyPool.pick(maxProxies) : (config.proxyUrl ? [config.proxyUrl] : []);
 
   if (proxies.length > 1) {
-    // yt-dlp + node challenge solver + proxy needs >=26s on inspect and >=36s on download startup.
-    const perAttemptTimeout = isDownload ? 36000 : 26000;
+    // Without multi-selector size passes, inspect needs >=28s on slow Render CPU; downloads need >=40s to first moof.
+    const perAttemptTimeout = isDownload ? 40000 : 28000;
     const attempts = proxies.map((proxy) => ({
       args: youtubeArgs(false, proxy),
       startupTimeout: perAttemptTimeout,
@@ -67,7 +68,7 @@ function youtubeAttempts({ mode = 'inspect' } = {}) {
       const cookieProxy = proxies[proxies.length - 1];
       attempts.push({
         args: youtubeArgs(true, cookieProxy),
-        startupTimeout: isDownload ? 42000 : 32000,
+        startupTimeout: isDownload ? 44000 : 32000,
         proxy: cookieProxy
       });
     }
@@ -96,7 +97,8 @@ function markYouTubeProxyResult(proxy, failureCode) {
     return;
   }
   if (IP_LEVEL_FAILURES.has(failureCode)) {
-    config.proxyPool.markCooldown(proxy);
+    const cooldownMs = failureCode === 'source_timeout' ? TIMEOUT_COOLDOWN_MS : undefined;
+    config.proxyPool.markCooldown(proxy, cooldownMs);
   }
 }
 

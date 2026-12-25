@@ -1,41 +1,94 @@
 const BaseAdapter = require('./baseAdapter');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
+const { spawn } = require('node:child_process');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, maskProxyHost, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
+const { isYouTubeUrl, maskProxyHost, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure } = require('../youtube');
 
-const execFileAsync = promisify(execFile);
+const MAX_INSPECT_BUFFER = 8 * 1024 * 1024;
+const INSPECT_LOOP_CAP_MS = 50000;
 
-function estimateReplaySize(video, streams, duration) {
-  if (!Number.isFinite(duration) || duration <= 0) return null;
+/**
+ * Spawns a detached subprocess and kills the entire process group on timeout or buffer overflow
+ * so child Node challenge solvers never orphan and exhaust container memory.
+ */
+function runDetachedCommand(bin, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const detached = process.platform !== 'win32';
+    const child = spawn(bin, args, { detached });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let killed = false;
 
-  // A playlist's advertised bitrate can be a peak. Use the selected file's size metadata.
-  const isDirectFile = video.protocol === 'https' || video.protocol === 'http';
-  let videoBytes = video.filesize || (isDirectFile && video.filesize_approx);
-  if (!Number.isFinite(videoBytes) || videoBytes <= 0) return null;
-  if (video.acodec && video.acodec !== 'none') {
-    // For a combined source file, account for replacing the original audio.
-    if (!(video.abr > 0)) return null;
-    videoBytes -= duration * video.abr * 1000 / 8;
-    if (videoBytes <= 0) return null;
-  }
-  const hasAudio = streams.some(stream => stream.acodec && stream.acodec !== 'none');
-  const audioBytes = hasAudio ? duration * config.replayAudioBitrateKbps * 1000 / 8 : 0;
-  return Math.round(videoBytes + audioBytes);
-}
+    const killTree = () => {
+      if (!child.pid) return;
+      try {
+        if (detached) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    };
 
-function selectedReplayFormats(data) {
-  const selectedFormats = new Map();
-  for (const [index, selection] of (data.requested_downloads || []).entries()) {
-    const streams = selection.requested_formats || [selection];
-    const video = streams.find(stream => stream.vcodec && stream.vcodec !== 'none');
-    if (!video) continue;
-    const tier = Math.min(video.width || video.height, video.height || video.width);
-    const formatId = index === 0 ? 'best' : `${tier}p`;
-    selectedFormats.set(formatId, { video, sizeBytes: estimateReplaySize(video, streams, data.duration) });
-  }
-  return selectedFormats;
+    const timer = setTimeout(() => {
+      killed = true;
+      killTree();
+      if (!settled) {
+        settled = true;
+        const err = new Error('startup timeout');
+        err.killed = true;
+        err.stderr = Buffer.concat(stderrChunks).toString('utf8');
+        reject(err);
+      }
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_INSPECT_BUFFER) {
+        killed = true;
+        killTree();
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('maxBuffer length exceeded'));
+        }
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on('data', (chunk) => {
+      if (stderrBytes < MAX_INSPECT_BUFFER) {
+        stderrChunks.push(chunk);
+        stderrBytes += chunk.length;
+      }
+    });
+
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.once('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (code === 0 && !killed) {
+        resolve({ stdout, stderr });
+      } else {
+        const err = new Error(stderr || `Process exited with code ${code}`);
+        err.killed = killed;
+        err.stderr = stderr;
+        reject(err);
+      }
+    });
+  });
 }
 
 class YouTubeAdapter extends BaseAdapter {
@@ -55,13 +108,13 @@ class YouTubeAdapter extends BaseAdapter {
 
     const inspectStart = Date.now();
     for (const { args, startupTimeout, proxy } of youtubeAttempts({ mode: 'inspect' })) {
-      if (Date.now() - inspectStart >= 45000) break;
+      if (Date.now() - inspectStart >= INSPECT_LOOP_CAP_MS) break;
       const attemptStart = Date.now();
       try {
-        const { stdout } = await execFileAsync(config.ytdlpPath, [
-          ...args, ...youtubeSizeInspectionArgs(), '--dump-single-json', '--no-playlist', '--socket-timeout', '10', '--retries', '0',
+        const { stdout } = await runDetachedCommand(config.ytdlpPath, [
+          ...args, '--dump-single-json', '--no-playlist', '--socket-timeout', '10', '--retries', '0',
           '--extractor-retries', '0', '--', url
-        ], { timeout: startupTimeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+        ], startupTimeout);
         const data = JSON.parse(stdout);
         const mediaFormats = (data.formats || []).filter(format =>
           format.url && format.protocol !== 'mhtml' && format.ext !== 'mhtml'
@@ -73,9 +126,8 @@ class YouTubeAdapter extends BaseAdapter {
         }
 
         const isLive = Boolean(data.is_live);
-        const selections = isLive ? undefined : selectedReplayFormats(data);
         const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
-          normalizeFormats(mediaFormats, data, selections);
+          normalizeFormats(mediaFormats, data);
 
         return {
           ...metadata,
@@ -146,4 +198,5 @@ class YouTubeAdapter extends BaseAdapter {
   }
 }
 
+YouTubeAdapter._runDetachedCommand = runDetachedCommand;
 module.exports = YouTubeAdapter;
