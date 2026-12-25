@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const { isYouTubeUrl, maskProxyHost, youtubeArgs, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
+const { inspectCache } = require('./inspectCache');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -281,8 +282,27 @@ class StreamService {
     })();
     const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
     const igCookieArgs = isInstagram && config.instagramCookiesPath ? ['--cookies', config.instagramCookiesPath] : [];
+    const cachedInspect = isYouTube
+      ? inspectCache.get(url, {
+          isProxyAvailable: (p) => !config.proxyPool?.isCooledDown?.(p)
+        })
+      : null;
     const strategies = isYouTube
-      ? youtubeAttempts({ mode: 'download' })
+      ? [
+          ...(cachedInspect ? [{
+            args: [
+              '--ignore-config', '--no-js-runtimes',
+              ...(cachedInspect.proxy ? ['--proxy', cachedInspect.proxy] : []),
+              ...(cachedInspect.cookiesUsed && config.cookiesPath ? ['--cookies', config.cookiesPath] : []),
+              '--load-info-json', '-'
+            ],
+            stdinPayload: cachedInspect.rawInfoJson,
+            startupTimeout: 20000,
+            proxy: cachedInspect.proxy,
+            isCached: true
+          }] : []),
+          ...youtubeAttempts({ mode: 'download' })
+        ]
       : [
           {
             args: ['--impersonate', 'chrome', ...igCookieArgs],
@@ -314,9 +334,9 @@ class StreamService {
     let upstreamError = '';
     let configuredFailure;
     const downloadStart = Date.now();
-    for (const { args: strategy, startupTimeout, requireAudioFirst, proxy } of strategies) {
+    for (const { args: strategy, startupTimeout, requireAudioFirst, proxy, stdinPayload, isCached } of strategies) {
       if (res.destroyed) return;
-      if (isYouTube && upstreamError && Date.now() - downloadStart >= 75000) break;
+      if (isYouTube && !isCached && upstreamError && Date.now() - downloadStart >= 75000) break;
       const attemptStart = Date.now();
       const args = [...strategy, '--no-playlist', '--socket-timeout', '10',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
@@ -324,21 +344,29 @@ class StreamService {
       if (isYouTube) args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
       if (startTime || endTime) args.push('--download-sections', `*${startTime || '00:00:00'}-${endTime || 'inf'}`);
       if (path.isAbsolute(config.ffmpegPath)) args.push('--ffmpeg-location', config.ffmpegPath);
-      args.push('-o', '-', '--', url);
+      args.push('-o', '-');
+      if (!isCached) args.push('--', url);
 
       const ffmpegArgs = buildFfmpegArgs(Boolean(requireAudioFirst));
       if (isYouTube && proxy) config.proxyPool?.markInFlight(proxy);
-      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout)
+      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout, stdinPayload)
         .finally(() => { if (isYouTube && proxy) config.proxyPool?.releaseInFlight(proxy); });
-      upstreamError += result;
+      if (!isCached) upstreamError += result;
       if (res.headersSent || res.destroyed) {
         if (isYouTube && res.headersSent) {
           markYouTubeProxyResult(proxy, null);
-          if (proxy) console.log(`[YouTube download] ok via ${maskProxyHost(proxy)} (${Date.now() - attemptStart}ms)`);
+          if (proxy || isCached) {
+            console.log(`[YouTube download] ok${isCached ? ' (cached inspect)' : ''} via ${maskProxyHost(proxy)} (${Date.now() - attemptStart}ms)`);
+          }
         }
         return;
       }
       if (isYouTube) {
+        if (isCached) {
+          inspectCache.delete(url);
+          console.warn(`[YouTube download] cached inspect missed via ${maskProxyHost(proxy)} (${Date.now() - attemptStart}ms): ${youtubeFailure(result)}`);
+          continue;
+        }
         const failCode = youtubeFailure(result);
         markYouTubeProxyResult(proxy, failCode);
         if (strategy.includes('--cookies')) configuredFailure = failCode;
@@ -546,11 +574,20 @@ class StreamService {
 }
 
 
-function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout) {
+function streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout, stdinPayload = null) {
   return new Promise((resolve) => {
     // yt-dlp can start its own FFmpeg process. Stop the whole process group when the client leaves.
     const detached = process.platform !== 'win32';
-    const source = spawn(config.ytdlpPath, args, { detached });
+    const source = spawn(config.ytdlpPath, args, {
+      detached,
+      stdio: [stdinPayload ? 'pipe' : 'ignore', 'pipe', 'pipe']
+    });
+    if (stdinPayload && source.stdin) {
+      source.stdin.on('error', (err) => {
+        if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED') finish(err.message);
+      });
+      source.stdin.end(stdinPayload);
+    }
     const muxer = spawn(config.ffmpegPath, ffmpegArgs);
     const exitCodes = new Map();
     let pending = Buffer.alloc(0);

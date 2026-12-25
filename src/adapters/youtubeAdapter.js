@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
 const { isYouTubeUrl, maskProxyHost, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure } = require('../youtube');
+const { inspectCache } = require('../inspectCache');
 
 const MAX_INSPECT_BUFFER = 8 * 1024 * 1024;
 const INSPECT_LOOP_CAP_MS = 45000;
@@ -101,6 +102,14 @@ class YouTubeAdapter extends BaseAdapter {
   }
 
   async inspect(url) {
+    const cached = inspectCache.get(url, {
+      isProxyAvailable: (p) => !config.proxyPool?.isCooledDown?.(p)
+    });
+    if (cached?.metadata && cached.metadata.verified && !cached.metadata.isLive) {
+      console.log(`[YouTube inspect] cache hit via ${maskProxyHost(cached.proxy)}`);
+      return { ...cached.metadata, url };
+    }
+
     const parsedUrl = new URL(url);
     const isShorts = parsedUrl.pathname.startsWith('/shorts/');
     const metadata = { platform: 'YouTube', url };
@@ -130,7 +139,7 @@ class YouTubeAdapter extends BaseAdapter {
         const { formats, isVertical, hasAudio, audioNotice, estimatedSize, estimatedSizeFormatted } =
           normalizeFormats(mediaFormats, data);
 
-        return {
+        const result = {
           ...metadata,
           id: data.id,
           title: data.title || 'YouTube Broadcast',
@@ -150,6 +159,16 @@ class YouTubeAdapter extends BaseAdapter {
           recordingNotice: isLive ? 'Recording starts from the current point in the live broadcast.' : null,
           verified: true
         };
+
+        if (!isLive) {
+          inspectCache.set(url, {
+            rawInfoJson: stdout,
+            metadata: result,
+            proxy: proxy || null,
+            cookiesUsed: args.includes('--cookies')
+          });
+        }
+        return result;
       } catch (err) {
         const details = err.killed
           ? `startup timeout${err.stderr ? `\n${err.stderr}` : ''}`

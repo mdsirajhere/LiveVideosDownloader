@@ -7,6 +7,7 @@
     "start": "node server.js",
     "test": "node test/e2e.test.js",
     "test:proxy": "node test/proxy_pool.test.js",
+    "test:cache": "node test/inspect_cache.test.js",
     "test:analytics": "node test/analytics_tracking.test.js",
     "test:domains": "node test_domain_redirects.js",
     "test:seo": "node test_seo_metadata.js",

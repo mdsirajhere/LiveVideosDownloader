@@ -144,6 +144,16 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
     }
   }
 
+  function isCooledDown(proxyUrl) {
+    if (!proxyUrl) return false;
+    const until = cooldownUntil.get(proxyUrl) || 0;
+    if (until <= Date.now()) {
+      cooldownUntil.delete(proxyUrl);
+      return false;
+    }
+    return true;
+  }
+
   return {
     size: urls.length,
     urls,
@@ -153,7 +163,8 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
     markInFlight,
     releaseInFlight,
     markCooldown,
-    markSuccess
+    markSuccess,
+    isCooledDown
   };
 }
 
