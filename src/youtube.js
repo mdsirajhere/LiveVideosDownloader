@@ -33,6 +33,15 @@ function isYouTubeUrl(url) {
   }
 }
 
+function maskProxyHost(proxyUrl) {
+  if (!proxyUrl) return 'direct';
+  try {
+    return new URL(proxyUrl).hostname || 'proxy';
+  } catch {
+    return 'proxy';
+  }
+}
+
 function youtubeArgs(useCookies = true, proxyOverride) {
   const args = ['--ignore-config', '--no-js-runtimes', '--js-runtimes', `node:${config.nodePath}`];
   const proxy = proxyOverride !== undefined ? proxyOverride : config.proxyUrl;
@@ -41,28 +50,40 @@ function youtubeArgs(useCookies = true, proxyOverride) {
   return args;
 }
 
-function youtubeAttempts() {
-  const proxies = config.proxyPool ? config.proxyPool.pick(3) : (config.proxyUrl ? [config.proxyUrl] : []);
+function youtubeAttempts({ mode = 'inspect' } = {}) {
+  const isDownload = mode === 'download';
+  const maxProxies = isDownload ? 3 : 4;
+  const proxies = config.proxyPool ? config.proxyPool.pick(maxProxies) : (config.proxyUrl ? [config.proxyUrl] : []);
 
   if (proxies.length > 1) {
-    const attempts = proxies.map((proxy, idx) => ({
+    // yt-dlp + node challenge solver + proxy needs >=26s on inspect and >=36s on download startup.
+    const perAttemptTimeout = isDownload ? 36000 : 26000;
+    const attempts = proxies.map((proxy) => ({
       args: youtubeArgs(false, proxy),
-      startupTimeout: idx === 0 ? 14000 : 12000,
+      startupTimeout: perAttemptTimeout,
       proxy
     }));
     if (config.cookiesPath) {
       const cookieProxy = proxies[proxies.length - 1];
-      attempts.push({ args: youtubeArgs(true, cookieProxy), startupTimeout: 36000, proxy: cookieProxy });
+      attempts.push({
+        args: youtubeArgs(true, cookieProxy),
+        startupTimeout: isDownload ? 42000 : 32000,
+        proxy: cookieProxy
+      });
     }
     return attempts;
   }
 
   const singleProxy = proxies[0] || null;
   if (!config.cookiesPath) {
-    return [{ args: youtubeArgs(false, singleProxy), startupTimeout: 24000, proxy: singleProxy }];
+    return [{
+      args: youtubeArgs(false, singleProxy),
+      startupTimeout: isDownload ? 38000 : 28000,
+      proxy: singleProxy
+    }];
   }
   return [
-    { args: youtubeArgs(false, singleProxy), startupTimeout: 12000, proxy: singleProxy },
+    { args: youtubeArgs(false, singleProxy), startupTimeout: isDownload ? 24000 : 18000, proxy: singleProxy },
     // A newly started server can still be preparing the YouTube connection after 28 seconds.
     { args: youtubeArgs(true, singleProxy), startupTimeout: 42000, proxy: singleProxy }
   ];
@@ -89,15 +110,18 @@ function youtubeFailure(details) {
   return 'extraction_failed';
 }
 
-function logYouTubeFailure(operation, args, details) {
+function logYouTubeFailure(operation, args, details, { proxy = null, elapsedMs = null } = {}) {
   const message = details.split('\n').findLast(line => /^(?:ERROR|WARNING):/.test(line));
   const safeMessage = message?.replace(/https?:\/\/\S+/gi, '[URL]').slice(0, 280);
   const session = args.includes('--cookies') ? 'configured session' : 'public request';
-  console.warn(`[YouTube ${operation}] ${session}: ${youtubeFailure(details)}${safeMessage ? ` (${safeMessage})` : ''}`);
+  const via = proxy ? ` via ${maskProxyHost(proxy)}` : '';
+  const dur = Number.isFinite(elapsedMs) ? ` (${elapsedMs}ms)` : '';
+  console.warn(`[YouTube ${operation}] ${session}${via}${dur}: ${youtubeFailure(details)}${safeMessage ? ` (${safeMessage})` : ''}`);
 }
 
 module.exports = {
   isYouTubeUrl,
+  maskProxyHost,
   youtubeArgs,
   youtubeAttempts,
   markYouTubeProxyResult,

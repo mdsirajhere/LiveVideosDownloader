@@ -2,7 +2,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { isYouTubeUrl, youtubeArgs, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
+const { isYouTubeUrl, maskProxyHost, youtubeArgs, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeReplayFormatArgs } = require('./youtube');
 
 function buildFormatSpec(formatId) {
   if (!formatId || formatId === 'best') {
@@ -282,7 +282,7 @@ class StreamService {
     const selectors = formatArgs(formatId, { isYouTube, audioOnly: isAudioOnly });
     const igCookieArgs = isInstagram && config.instagramCookiesPath ? ['--cookies', config.instagramCookiesPath] : [];
     const strategies = isYouTube
-      ? youtubeAttempts()
+      ? youtubeAttempts({ mode: 'download' })
       : [
           {
             args: ['--impersonate', 'chrome', ...igCookieArgs],
@@ -313,9 +313,12 @@ class StreamService {
 
     let upstreamError = '';
     let configuredFailure;
+    const downloadStart = Date.now();
     for (const { args: strategy, startupTimeout, requireAudioFirst, proxy } of strategies) {
       if (res.destroyed) return;
-      const args = [...strategy, '--no-playlist', '--socket-timeout', '8',
+      if (isYouTube && upstreamError && Date.now() - downloadStart >= 75000) break;
+      const attemptStart = Date.now();
+      const args = [...strategy, '--no-playlist', '--socket-timeout', '10',
         '--retries', '0', '--extractor-retries', '0', ...selectors];
       if (!isAudioOnly) args.push('--merge-output-format', 'mkv');
       if (isYouTube) args.push('--downloader', 'ffmpeg', '--downloader-args', 'ffmpeg_o:-loglevel error -f matroska');
@@ -327,14 +330,17 @@ class StreamService {
       const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
       upstreamError += result;
       if (res.headersSent || res.destroyed) {
-        if (isYouTube && res.headersSent) markYouTubeProxyResult(proxy, null);
+        if (isYouTube && res.headersSent) {
+          markYouTubeProxyResult(proxy, null);
+          if (proxy) console.log(`[YouTube download] ok via ${maskProxyHost(proxy)} (${Date.now() - attemptStart}ms)`);
+        }
         return;
       }
       if (isYouTube) {
         const failCode = youtubeFailure(result);
         markYouTubeProxyResult(proxy, failCode);
         if (strategy.includes('--cookies')) configuredFailure = failCode;
-        logYouTubeFailure('download', strategy, result);
+        logYouTubeFailure('download', strategy, result, { proxy, elapsedMs: Date.now() - attemptStart });
       }
     }
 

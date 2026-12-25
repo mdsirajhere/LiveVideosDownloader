@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const config = require('../config');
 const { formatDuration, normalizeFormats } = require('./formatUtils');
-const { isYouTubeUrl, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
+const { isYouTubeUrl, maskProxyHost, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure, youtubeSizeInspectionArgs } = require('../youtube');
 
 const execFileAsync = promisify(execFile);
 
@@ -53,10 +53,13 @@ class YouTubeAdapter extends BaseAdapter {
     const metadata = { platform: 'YouTube', url };
     let failureCode;
 
-    for (const { args, startupTimeout, proxy } of youtubeAttempts()) {
+    const inspectStart = Date.now();
+    for (const { args, startupTimeout, proxy } of youtubeAttempts({ mode: 'inspect' })) {
+      if (Date.now() - inspectStart >= 45000) break;
+      const attemptStart = Date.now();
       try {
         const { stdout } = await execFileAsync(config.ytdlpPath, [
-          ...args, ...youtubeSizeInspectionArgs(), '--dump-single-json', '--no-playlist', '--socket-timeout', '8', '--retries', '0',
+          ...args, ...youtubeSizeInspectionArgs(), '--dump-single-json', '--no-playlist', '--socket-timeout', '10', '--retries', '0',
           '--extractor-retries', '0', '--', url
         ], { timeout: startupTimeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
         const data = JSON.parse(stdout);
@@ -65,6 +68,9 @@ class YouTubeAdapter extends BaseAdapter {
         );
         if (mediaFormats.length === 0) throw new Error('No media formats returned');
         markYouTubeProxyResult(proxy, null);
+        if (proxy) {
+          console.log(`[YouTube inspect] ok via ${maskProxyHost(proxy)} (${Date.now() - attemptStart}ms)`);
+        }
 
         const isLive = Boolean(data.is_live);
         const selections = isLive ? undefined : selectedReplayFormats(data);
@@ -103,7 +109,7 @@ class YouTubeAdapter extends BaseAdapter {
             error: 'This YouTube video is unavailable. Check that the link opens a public video.'
           };
         }
-        logYouTubeFailure('inspect', args, details);
+        logYouTubeFailure('inspect', args, details, { proxy, elapsedMs: Date.now() - attemptStart });
       }
     }
 

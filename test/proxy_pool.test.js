@@ -59,15 +59,22 @@ async function run() {
     config.proxyPool = createProxyPool(parsed, 60000);
     config.cookiesPath = null;
 
-    const attempts = youtube.youtubeAttempts();
-    assert.strictEqual(attempts.length, 3);
-    assert.strictEqual(new Set(attempts.map(a => a.proxy)).size, 3, 'Each attempt should use a distinct sticky proxy');
+    const attempts = youtube.youtubeAttempts({ mode: 'inspect' });
+    assert.strictEqual(attempts.length, 4);
+    assert.strictEqual(new Set(attempts.map(a => a.proxy)).size, 4, 'Each inspect attempt should use a distinct sticky proxy');
     for (const a of attempts) {
       assert.ok(a.args.includes('--proxy'), 'Attempt args must include --proxy');
+      assert.ok(a.startupTimeout >= 26000, 'Inspect timeout should accommodate Render CPU + proxy overhead');
     }
 
+    const dlAttempts = youtube.youtubeAttempts({ mode: 'download' });
+    assert.strictEqual(dlAttempts.length, 3);
+    assert.ok(dlAttempts.every(a => a.startupTimeout >= 36000), 'Download startup timeout must accommodate full pipeline');
+
+    assert.strictEqual(youtube.maskProxyHost('http://secret_user:secret_pass@198.23.239.134:6540'), '198.23.239.134');
+
     youtube.markYouTubeProxyResult(attempts[0].proxy, 'source_verification_required');
-    const nextAttempts = youtube.youtubeAttempts();
+    const nextAttempts = youtube.youtubeAttempts({ mode: 'download' });
     assert.ok(!nextAttempts.map(a => a.proxy).includes(attempts[0].proxy), 'Flagged proxy must cool down immediately');
 
     // Empty pool fallback preserves single no-proxy attempt
