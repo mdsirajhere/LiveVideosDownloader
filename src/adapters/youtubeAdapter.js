@@ -5,7 +5,7 @@ const { formatDuration, normalizeFormats } = require('./formatUtils');
 const { isYouTubeUrl, maskProxyHost, youtubeAttempts, markYouTubeProxyResult, youtubeFailure, logYouTubeFailure } = require('../youtube');
 
 const MAX_INSPECT_BUFFER = 8 * 1024 * 1024;
-const INSPECT_LOOP_CAP_MS = 50000;
+const INSPECT_LOOP_CAP_MS = 45000;
 
 /**
  * Spawns a detached subprocess and kills the entire process group on timeout or buffer overflow
@@ -110,6 +110,7 @@ class YouTubeAdapter extends BaseAdapter {
     for (const { args, startupTimeout, proxy } of youtubeAttempts({ mode: 'inspect' })) {
       if (Date.now() - inspectStart >= INSPECT_LOOP_CAP_MS) break;
       const attemptStart = Date.now();
+      if (proxy) config.proxyPool?.markInFlight(proxy);
       try {
         const { stdout } = await runDetachedCommand(config.ytdlpPath, [
           ...args, '--dump-single-json', '--no-playlist', '--socket-timeout', '10', '--retries', '0',
@@ -150,8 +151,10 @@ class YouTubeAdapter extends BaseAdapter {
           verified: true
         };
       } catch (err) {
-        const details = err.killed ? 'startup timeout' : (err.stderr || err.message);
-        failureCode = youtubeFailure(details);
+        const details = err.killed
+          ? `startup timeout${err.stderr ? `\n${err.stderr}` : ''}`
+          : (err.stderr || err.message);
+        failureCode = err.killed ? 'source_timeout' : youtubeFailure(details);
         markYouTubeProxyResult(proxy, failureCode);
         if (failureCode === 'source_unavailable') {
           return {
@@ -162,6 +165,8 @@ class YouTubeAdapter extends BaseAdapter {
           };
         }
         logYouTubeFailure('inspect', args, details, { proxy, elapsedMs: Date.now() - attemptStart });
+      } finally {
+        if (proxy) config.proxyPool?.releaseInFlight(proxy);
       }
     }
 

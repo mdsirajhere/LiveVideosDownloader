@@ -50,6 +50,12 @@ async function run() {
   const prioritized = pool.pick(3);
   assert.strictEqual(prioritized[0], parsed[2], 'Proven healthy proxy should lead pick order');
 
+  // Marking a proxy in-flight moves it behind idle healthy proxies to avoid concurrent pile-ups
+  pool.markInFlight(parsed[2]);
+  const spread = pool.pick(4);
+  assert.notStrictEqual(spread[0], parsed[2], 'In-flight proxy should step behind idle healthy proxies');
+  pool.releaseInFlight(parsed[2]);
+
   // Put parsed[2] on cooldown; proven status must clear and move behind healthy proxies
   pool.markCooldown(parsed[2]);
   const afterFail = pool.pick(3);
@@ -64,7 +70,7 @@ async function run() {
 
   pool.markSuccess(parsed[0]);
   assert.strictEqual(pool.peek().startsWith('http'), true);
-  console.log('  ✓ Round-robin rotation, proven prioritization, and tiered cooldowns verified.');
+  console.log('  ✓ Round-robin rotation, in-flight spreading, proven prioritization, and tiered cooldowns verified.');
 
   // 3. YouTube attempts integration with config.proxyPool
   const origPool = config.proxyPool;
@@ -80,7 +86,7 @@ async function run() {
     assert.strictEqual(new Set(attempts.map(a => a.proxy)).size, 4, 'Each inspect attempt should use a distinct sticky proxy');
     for (const a of attempts) {
       assert.ok(a.args.includes('--proxy'), 'Attempt args must include --proxy');
-      assert.ok(a.startupTimeout >= 28000, 'Inspect timeout should accommodate Render CPU + proxy overhead');
+      assert.ok(a.startupTimeout >= 42000, 'Inspect timeout should accommodate Render CPU + proxy overhead');
     }
 
     const dlAttempts = youtube.youtubeAttempts({ mode: 'download' });

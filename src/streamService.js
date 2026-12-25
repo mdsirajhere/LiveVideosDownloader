@@ -327,7 +327,9 @@ class StreamService {
       args.push('-o', '-', '--', url);
 
       const ffmpegArgs = buildFfmpegArgs(Boolean(requireAudioFirst));
-      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout);
+      if (isYouTube && proxy) config.proxyPool?.markInFlight(proxy);
+      const result = await streamMedia(args, ffmpegArgs, res, setDownloadHeaders, isMp3, startupTimeout)
+        .finally(() => { if (isYouTube && proxy) config.proxyPool?.releaseInFlight(proxy); });
       upstreamError += result;
       if (res.headersSent || res.destroyed) {
         if (isYouTube && res.headersSent) {

@@ -62,14 +62,16 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
   const urls = Array.isArray(proxies) ? [...proxies] : [];
   const cooldownUntil = new Map();
   const provenProxies = new Map();
+  const inFlight = new Map();
   let cursor = 0;
 
   function pick(limit = 1, { advance = true } = {}) {
     if (urls.length === 0) return [];
     const want = Math.max(1, Math.min(limit, urls.length));
     const now = Date.now();
-    const provenHealthy = [];
-    const healthy = [];
+    const provenIdle = [];
+    const healthyIdle = [];
+    const busyHealthy = [];
     const cooled = [];
 
     for (let i = 0; i < urls.length; i++) {
@@ -78,10 +80,13 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
       const until = cooldownUntil.get(url) || 0;
       if (until <= now) {
         cooldownUntil.delete(url);
-        if (provenProxies.has(url)) {
-          provenHealthy.push(url);
+        const busy = (inFlight.get(url) || 0) > 0;
+        if (busy) {
+          busyHealthy.push(url);
+        } else if (provenProxies.has(url)) {
+          provenIdle.push(url);
         } else {
-          healthy.push(url);
+          healthyIdle.push(url);
         }
       } else {
         cooled.push({ url, until });
@@ -92,7 +97,7 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
       cursor = (cursor + 1) % urls.length;
     }
 
-    const orderedHealthy = [...provenHealthy, ...healthy];
+    const orderedHealthy = [...provenIdle, ...healthyIdle, ...busyHealthy];
     if (orderedHealthy.length >= want) {
       return orderedHealthy.slice(0, want);
     }
@@ -107,6 +112,21 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
 
   function peek() {
     return pick(1, { advance: false })[0] || null;
+  }
+
+  function markInFlight(proxyUrl) {
+    if (!proxyUrl || !urls.includes(proxyUrl)) return;
+    inFlight.set(proxyUrl, (inFlight.get(proxyUrl) || 0) + 1);
+  }
+
+  function releaseInFlight(proxyUrl) {
+    if (!proxyUrl) return;
+    const count = inFlight.get(proxyUrl) || 0;
+    if (count <= 1) {
+      inFlight.delete(proxyUrl);
+    } else {
+      inFlight.set(proxyUrl, count - 1);
+    }
   }
 
   function markCooldown(proxyUrl, customCooldownMs = cooldownMs) {
@@ -130,6 +150,8 @@ function createProxyPool(proxies = [], cooldownMs = DEFAULT_COOLDOWN_MS) {
     pick,
     next,
     peek,
+    markInFlight,
+    releaseInFlight,
     markCooldown,
     markSuccess
   };

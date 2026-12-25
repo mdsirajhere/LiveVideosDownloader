@@ -3,7 +3,7 @@ const config = require('./config');
 const replaySort = 'res,vcodec:h264,acodec:aac';
 const replayTiers = [2160, 1440, 1080, 720, 480, 360, 240, 144];
 const IP_LEVEL_FAILURES = new Set(['source_verification_required', 'source_refused', 'source_timeout']);
-const TIMEOUT_COOLDOWN_MS = 15 * 60 * 1000;
+const TIMEOUT_COOLDOWN_MS = 3 * 60 * 1000;
 
 function youtubeReplayFormatSpec(formatId = 'best') {
   if (formatId === 'best' || !formatId) return 'bv*+ba/b';
@@ -57,8 +57,8 @@ function youtubeAttempts({ mode = 'inspect' } = {}) {
   const proxies = config.proxyPool ? config.proxyPool.pick(maxProxies) : (config.proxyUrl ? [config.proxyUrl] : []);
 
   if (proxies.length > 1) {
-    // Without multi-selector size passes, inspect needs >=28s on slow Render CPU; downloads need >=40s to first moof.
-    const perAttemptTimeout = isDownload ? 40000 : 28000;
+    // Render Free CPU needs >=42s on full HD/4K inspect and >=40s on download startup.
+    const perAttemptTimeout = isDownload ? 40000 : 42000;
     const attempts = proxies.map((proxy) => ({
       args: youtubeArgs(false, proxy),
       startupTimeout: perAttemptTimeout,
