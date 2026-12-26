@@ -31,8 +31,8 @@ async function run() {
   );
   console.log('  ✓ YouTube cache key normalization verified.');
 
-  // 2. LRU eviction, TTL expiration, size cap, live skip, and cooled-proxy eviction
-  const cache = createInspectCache({ ttlMs: 80, maxEntries: 2, maxEntryBytes: 100 });
+  // 2. LRU eviction, TTL expiration, byte-budget cap, live skip, and cooled-proxy eviction
+  const cache = createInspectCache({ ttlMs: 80, maxEntries: 3, maxEntryBytes: 100, maxTotalBytes: 40 });
   assert.strictEqual(
     cache.set('https://www.youtube.com/watch?v=live12345', { rawInfoJson: '{}', metadata: { isLive: true } }),
     false,
@@ -48,14 +48,19 @@ async function run() {
   cache.set('https://www.youtube.com/watch?v=vid222222', { rawInfoJson: '{"id":"2"}', metadata: { isLive: false }, proxy: 'http://p2:80' });
   // Touch vid111111 so vid222222 becomes LRU
   assert.ok(cache.get('https://youtu.be/vid111111'));
-  cache.set('https://www.youtube.com/watch?v=vid333333', { rawInfoJson: '{"id":"3"}', metadata: { isLive: false }, proxy: 'http://p3:80' });
-  assert.strictEqual(cache.get('https://www.youtube.com/watch?v=vid222222'), null, 'Least-recently-used entry must evict cleanly');
+  // Adding a 25-byte entry pushes totalBytes (10+10+25=45) above maxTotalBytes=40 and evicts LRU vid222222
+  cache.set('https://www.youtube.com/watch?v=vid333333', { rawInfoJson: `{"id":"${'3'.repeat(16)}"}`, metadata: { isLive: false }, proxy: 'http://p3:80' });
+  assert.strictEqual(cache.get('https://www.youtube.com/watch?v=vid222222'), null, 'Least-recently-used entry must evict cleanly on byte budget');
+  assert.ok(cache.totalBytes <= 40, 'Total cached bytes must stay within maxTotalBytes');
   assert.strictEqual(cache.get('https://www.youtube.com/watch?v=vid333333', { isProxyAvailable: () => false }), null, 'Cooled proxy must invalidate entry');
+  assert.strictEqual(cache.totalBytes, Buffer.byteLength('{"id":"1"}'), 'Evicting cooled-proxy entry must reclaim totalBytes');
 
   cache.set('https://www.youtube.com/watch?v=vid444444', { rawInfoJson: '{"id":"4"}', metadata: { isLive: false } });
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.strictEqual(cache.get('https://www.youtube.com/watch?v=vid444444'), null, 'Expired entries must evict cleanly');
-  console.log('  ✓ Cache TTL, LRU eviction, size bounds, and proxy gating verified.');
+  cache.clear();
+  assert.strictEqual(cache.totalBytes, 0, 'clear() must reset totalBytes');
+  console.log('  ✓ Cache TTL, LRU eviction, byte budget, and proxy gating verified.');
 
   // 3. YouTubeAdapter cache hit + StreamService --load-info-json - fast path & fallback
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvd-cache-test-'));
@@ -128,6 +133,7 @@ fs.createReadStream(${JSON.stringify(sampleMp4)}).pipe(process.stdout);
     });
 
     // Second inspect on short youtu.be URL returns cached metadata without calling yt-dlp
+    assert.strictEqual(adapter.hasCachedInspect('https://youtu.be/cacheok1234'), true);
     const cachedMeta = await adapter.inspect('https://youtu.be/cacheok1234');
     assert.strictEqual(cachedMeta.verified, true);
     assert.strictEqual(cachedMeta.url, 'https://youtu.be/cacheok1234');

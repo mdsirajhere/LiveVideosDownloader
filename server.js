@@ -8,12 +8,42 @@ const jobManager = require('./src/jobManager');
 const StreamService = require('./src/streamService');
 const FileCleaner = require('./src/cleaner');
 const { canonicalRedirect } = require('./src/canonicalRedirect');
+const { createConcurrencyGate } = require('./src/concurrencyGate');
 
 const app = express();
 const browserDownloadIdPattern = /^[a-f0-9]{32}$/;
 const downloadStarts = new Map();
 const downloadStartLifetime = 120000;
 const maxRecentDownloads = 1024;
+const inspectGate = createConcurrencyGate({ maxConcurrent: config.maxConcurrentInspects, maxQueue: 8 });
+const streamGate = createConcurrencyGate({ maxConcurrent: config.maxConcurrentStreams, maxQueue: 8 });
+
+async function runGated(gate, res, busyMessage, task) {
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort();
+  };
+  res.once('close', onClose);
+  let release;
+  try {
+    release = await gate.acquire({ signal: ac.signal });
+  } catch (err) {
+    res.removeListener('close', onClose);
+    if (err.code === 'CLIENT_ABORTED' || res.destroyed) return null;
+    if (err.code === 'SERVER_BUSY' && !res.headersSent) {
+      res.set('Retry-After', '5');
+      res.status(503).json({ error: busyMessage });
+      return null;
+    }
+    throw err;
+  }
+  res.removeListener('close', onClose);
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
 
 // Trust proxy headers (Cloudflare, Caddy, Nginx, Railway, Render)
 app.set('trust proxy', true);
@@ -44,9 +74,19 @@ app.post('/api/inspect', async (req, res) => {
   }
 
   try {
-    const metadata = await adapter.inspect(validation.sanitizedUrl);
+    const runInspect = () => adapter.inspect(validation.sanitizedUrl);
+    const metadata = adapter.hasCachedInspect?.(validation.sanitizedUrl)
+      ? await runInspect()
+      : await runGated(
+          inspectGate,
+          res,
+          'The server is currently inspecting other videos. Please try again in a few seconds.',
+          runInspect
+        );
+    if (!metadata || res.headersSent || res.destroyed) return;
     return res.json(metadata);
   } catch (err) {
+    if (res.headersSent || res.destroyed) return;
     return res.status(500).json({
       error: 'Failed to inspect stream: ' + err.message
     });
@@ -187,19 +227,30 @@ app.get('/api/stream-download', async (req, res) => {
     };
   }
 
+  const streamArgs = {
+    url: validation.sanitizedUrl,
+    formatId,
+    title,
+    startTime,
+    endTime,
+    audioOnly,
+    audioFormat,
+    res,
+    headOnly: req.method === 'HEAD',
+    onDownloadStart
+  };
+
   try {
-    await StreamService.streamDirectReplay({
-      url: validation.sanitizedUrl,
-      formatId,
-      title,
-      startTime,
-      endTime,
-      audioOnly,
-      audioFormat,
-      res,
-      headOnly: req.method === 'HEAD',
-      onDownloadStart
-    });
+    if (req.method === 'HEAD') {
+      await StreamService.streamDirectReplay(streamArgs);
+    } else {
+      await runGated(
+        streamGate,
+        res,
+        'The download server is busy right now. Please try again in a few seconds.',
+        () => StreamService.streamDirectReplay(streamArgs)
+      );
+    }
   } catch (err) {
     console.error('[DirectReplay]', err.message);
     if (!res.headersSent && !res.destroyed) {

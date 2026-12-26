@@ -1,6 +1,7 @@
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
-const DEFAULT_MAX_ENTRIES = 25;
-const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_ENTRIES = 10;
+const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{6,20}$/;
 
 /**
@@ -37,28 +38,41 @@ function normalizeYouTubeCacheKey(rawUrl) {
 function createInspectCache({
   ttlMs = DEFAULT_TTL_MS,
   maxEntries = DEFAULT_MAX_ENTRIES,
-  maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES
+  maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
+  maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES
 } = {}) {
   const entries = new Map();
+  let totalBytes = 0;
+
+  function deleteEntry(key) {
+    const existing = entries.get(key);
+    if (!existing) return false;
+    entries.delete(key);
+    totalBytes = Math.max(0, totalBytes - existing.sizeBytes);
+    return true;
+  }
 
   function set(rawUrl, entry) {
     if (!rawUrl || !entry?.rawInfoJson || entry?.metadata?.isLive) return false;
-    if (Buffer.byteLength(entry.rawInfoJson, 'utf8') > maxEntryBytes) return false;
+    const sizeBytes = Buffer.byteLength(entry.rawInfoJson, 'utf8');
+    if (sizeBytes > maxEntryBytes || sizeBytes > maxTotalBytes) return false;
 
     const key = normalizeYouTubeCacheKey(rawUrl);
-    entries.delete(key);
-    while (entries.size >= maxEntries) {
+    deleteEntry(key);
+    while (entries.size > 0 && (entries.size >= maxEntries || totalBytes + sizeBytes > maxTotalBytes)) {
       const oldestKey = entries.keys().next().value;
-      entries.delete(oldestKey);
+      deleteEntry(oldestKey);
     }
 
     entries.set(key, {
       rawInfoJson: entry.rawInfoJson,
+      sizeBytes,
       metadata: entry.metadata,
       proxy: entry.proxy || null,
       cookiesUsed: Boolean(entry.cookiesUsed),
       expiresAt: Date.now() + ttlMs
     });
+    totalBytes += sizeBytes;
     return true;
   }
 
@@ -69,12 +83,12 @@ function createInspectCache({
     if (!entry) return null;
 
     if (Date.now() > entry.expiresAt) {
-      entries.delete(key);
+      deleteEntry(key);
       return null;
     }
 
     if (entry.proxy && typeof isProxyAvailable === 'function' && !isProxyAvailable(entry.proxy)) {
-      entries.delete(key);
+      deleteEntry(key);
       return null;
     }
 
@@ -86,16 +100,20 @@ function createInspectCache({
 
   function remove(rawUrl) {
     if (!rawUrl) return false;
-    return entries.delete(normalizeYouTubeCacheKey(rawUrl));
+    return deleteEntry(normalizeYouTubeCacheKey(rawUrl));
   }
 
   function clear() {
     entries.clear();
+    totalBytes = 0;
   }
 
   return {
     get size() {
       return entries.size;
+    },
+    get totalBytes() {
+      return totalBytes;
     },
     set,
     get,

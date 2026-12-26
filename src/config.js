@@ -82,6 +82,8 @@ const config = {
   downloadDir: path.resolve(__dirname, '../', process.env.DOWNLOAD_DIR || 'downloads'),
   maxRecordingSeconds: parseInt(process.env.MAX_RECORDING_SECONDS || '3600', 10), // 1 hour max recording
   maxConcurrentJobs: parseInt(process.env.MAX_CONCURRENT_JOBS || '3', 10),
+  maxConcurrentInspects: Math.max(1, parseInt(process.env.MAX_CONCURRENT_INSPECTS || '3', 10) || 3),
+  maxConcurrentStreams: Math.max(1, parseInt(process.env.MAX_CONCURRENT_STREAMS || '3', 10) || 3),
   retentionMinutes: parseInt(process.env.RETENTION_MINUTES || '120', 10), // auto-delete files after 2h
   downloadTokenExpiryMinutes: parseInt(process.env.DOWNLOAD_TOKEN_EXPIRY_MINUTES || '60', 10),
   ytdlpPath: process.env.YTDLP_PATH ? path.resolve(__dirname, '../', process.env.YTDLP_PATH) : 'yt-dlp',

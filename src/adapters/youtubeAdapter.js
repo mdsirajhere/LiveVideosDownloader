@@ -101,11 +101,20 @@ class YouTubeAdapter extends BaseAdapter {
     return isYouTubeUrl(url);
   }
 
-  async inspect(url) {
+  _getValidCachedInspect(url) {
     const cached = inspectCache.get(url, {
       isProxyAvailable: (p) => !config.proxyPool?.isCooledDown?.(p)
     });
-    if (cached?.metadata && cached.metadata.verified && !cached.metadata.isLive) {
+    return cached?.metadata && cached.metadata.verified && !cached.metadata.isLive ? cached : null;
+  }
+
+  hasCachedInspect(url) {
+    return Boolean(this._getValidCachedInspect(url));
+  }
+
+  async inspect(url) {
+    const cached = this._getValidCachedInspect(url);
+    if (cached) {
       console.log(`[YouTube inspect] cache hit via ${maskProxyHost(cached.proxy)}`);
       return { ...cached.metadata, url };
     }
