@@ -40,3 +40,6 @@
 
 /i18n.js
   Cache-Control: public, max-age=0, must-revalidate
+
+/ads.js
+  Cache-Control: public, max-age=0, must-revalidate

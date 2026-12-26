@@ -105,7 +105,7 @@ button, input, select {
 .main-content,
 .footer-inner {
   width: 100%;
-  max-width: 740px;
+  max-width: 804px;
   margin: 0 auto;
   padding-left: 16px;
   padding-right: 16px;
@@ -1677,8 +1677,65 @@ button, input, select {
 /* ==========================================================================
    Desktop-Only 300x600 Outer-Margin Partner Rail (Zero Mobile/Tablet Display)
    ========================================================================== */
-.desktop-partner-side {
+.desktop-partner-side,
+.desktop-ad-left {
   display: none;
+}
+
+.ad-band {
+  margin-top: 28px;
+}
+
+.ad-native-band {
+  margin-top: 0;
+  margin-bottom: 32px;
+}
+
+.ad-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px 12px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.ad-label {
+  font-size: 0.65rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.ad-native-frame {
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.ad-banner-frame {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+
+.ad-banner-frame iframe {
+  display: block;
+  max-width: 100%;
+}
+
+.ad-band.is-blocked,
+.desktop-ad-left.is-blocked {
+  display: none !important;
 }
 
 .partner-card {
@@ -1731,7 +1788,7 @@ button, input, select {
 
 @media (min-width: 900px) and (hover: hover) and (pointer: fine) {
   .site-shell.has-desktop-rail {
-    --center-col: clamp(540px, 54vw, 740px);
+    --center-col: clamp(540px, 54vw, 804px);
     --side-gutter: calc(50vw - (var(--center-col) / 2));
     --rail-width: min(316px, calc(var(--side-gutter) - 20px));
   }
@@ -1754,5 +1811,23 @@ button, input, select {
 
   .partner-card {
     max-width: 100%;
+  }
+}
+
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  .desktop-ad-left {
+    display: flex;
+    justify-content: center;
+    position: fixed;
+    top: max(116px, calc(50vh - 310px));
+    left: calc((var(--side-gutter) - 180px) / 2);
+    width: 180px;
+    z-index: 20;
+  }
+}
+
+@media (min-width: 1024px) and (max-height: 759px) and (hover: hover) and (pointer: fine) {
+  .desktop-ad-left {
+    top: max(116px, calc(50vh - 170px));
   }
 }
